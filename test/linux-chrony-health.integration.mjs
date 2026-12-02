@@ -30,9 +30,15 @@ test(guestDiscipline?'隔离客体实际校时后签发，失联后保留最后�
     return probe.stdout.trim();
   }
   if(guestDiscipline){
-    // Only the dedicated diskless guest may start a clock-setting daemon.
-    assert.equal(fs.readlinkSync('/proc/1/exe'),'/bin/busybox');
-    assert.match(fs.readFileSync('/proc/cmdline','utf8'),/(?:^|\s)leafseamer.chrony_clock_guest=1(?:\s|$)/);
+    // 只有专用 Q35 客体可运行会调整内核时钟的测试。
+    const cmdline=fs.readFileSync('/proc/cmdline','utf8');
+    assert.match(cmdline,/(?:^|\s)leafseamer.chrony_clock_guest=1(?:\s|$)/);
+    if(/(?:^|\s)leafseamer.systemd_compose_guest=1(?:\s|$)/.test(cmdline)){
+      assert.equal(fs.readlinkSync('/proc/1/exe'),'/lib/systemd/systemd');
+      assert.equal(fs.readFileSync('/sys/class/dmi/id/sys_vendor','utf8').trim(),'QEMU');
+      assert.match(fs.readFileSync('/proc/sys/kernel/osrelease','utf8').trim(),/-leafseamer-compose-test$/);
+      assert.equal(fs.existsSync('/sys/power/state'),false);
+    }else assert.equal(fs.readlinkSync('/proc/1/exe'),'/bin/busybox');
     assert.match(fs.readFileSync('/sys/class/dmi/id/product_name','utf8'),/^Standard PC \(Q35/);
     assert.deepEqual(fs.readdirSync('/sys/class/net'),['lo']);
     assert.equal(kernelClock(),'unsynchronized');
