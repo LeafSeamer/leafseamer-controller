@@ -53,7 +53,7 @@ function currentSource(db,{id,binding,runtime}){
 }
 export function protectCommandForSettlement(db,{id,binding,runtime,tick}){
  need(db.inTransaction,'writer');const selected=source(db,id),b=selected.dispatch.final.value.seal.binding;
- need(b.ipc_session_id===binding.ipc_session_id,'binding');protectInitialReadies(db,binding,tick);
+ need(b.ipc_session_id===binding.ipc_session_id,'binding');protectInitialReadies(db,binding,tick,selected.ready.ref.id);
  return withExecutionReadView(db,()=>{const current=currentSource(db,{id,binding,runtime});return {device_id:b.device_id,ready_ref:current.initial.source.ready_ref};});
 }
 export function selectCommandClosure(db,{id,binding,runtime,features}){

@@ -25,6 +25,7 @@ const compose=process.argv[2]==='contained-compose-linux';
 const inputFile=compose?path.join('/var/lib/leafseamer','worker-test.json'):process.argv[2];
 const input=JSON.parse(fs.readFileSync(inputFile,'utf8'));
 const cleanup=[],scheduled=input.paired?.scheduledDispatch===true;
+const openPostArmTarget=Boolean(input.paired?.postArmWrite);
 const pairedReference=scheduled||input.paired?.trustedEventTime===true;
 const fixture={after(fn){cleanup.unshift(fn);}};
 function publishFixtureFile(file,content){
@@ -161,7 +162,7 @@ try{
   store.configureVirtualDevice({request_id:'resource',device_id:x.registered.device_id});
   if(targetDevice)store.configureVirtualDevice({request_id:'target-resource',device_id:targetDevice});
   const device=x.registered.device_id;
-  const manual=compose?await prepareManualSimulator({store,operator:a,device,...(scheduled&&{device_ids:[device,targetDevice].sort()})}):null;
+  const manual=compose?await prepareManualSimulator({store,operator:a,device,...((scheduled||openPostArmTarget)&&{device_ids:[device,targetDevice].sort()})}):null;
   if(targetDevice)await prepareAutomaticSimulator({store,operator:a,device:targetDevice});
   const planRequest={request_id:'plan',slot_id:x.installed.slot.record.slot_id,
     expected_slot_revision:x.installed.slot.slot_ref.revision,selection:{kind:compose?'enable':'activate',source_installation_ref:null,
@@ -184,19 +185,20 @@ try{
     assert.equal(adopted.binding.gate_state,'closed');
     assert.equal(started.execution.worker_boot_id,adopted.binding.admission_receipt.member_boot_id);
     assert.deepEqual(await manage('start',request),started);
-    if(scheduled){
+    if(scheduled||openPostArmTarget){
       const waitForClockRenewal=async()=>{
         const {provider}=pairing.evidence;
         const previous=provider.read().health.id;
         const deadline=performance.now()+2500;
         while(provider.read().health.id===previous){
-          assert.ok(performance.now()<deadline,'No new signed clock evidence for scheduled target opening');
+          assert.ok(performance.now()<deadline,'No new signed clock evidence for simulator target opening');
           await delay(30);
         }
       };
-      openTarget=async()=>{
-        await openAutomaticSimulator({store,operator:a,supervision,key,device:targetDevice,manual,waitForClockRenewal});
+      openTarget=async openSource=>{
+        const opened=await openAutomaticSimulator({store,operator:a,supervision,key,device:targetDevice,manual,waitForClockRenewal,openSource});
         withdrawal?.arm();
+        return opened.ready.ref;
       };
     }
     const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:7});
@@ -220,8 +222,10 @@ try{
         event:await waitForEvent(store,device,2,23)};
       if(input.paired.postArmWrite){
         await waitForFile(input.paired.postArmWrite,runtime.assertLive,45000);
-        simulatorEvent.postArm={command:await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:29,successor:true}),
-          event:await waitForEvent(store,device,3,29)};
+        let targetReady;
+        const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:29,successor:true,
+          openTarget:async openSource=>{targetReady=await openTarget(openSource);}});
+        simulatorEvent.postArm={targetReady,command,event:await waitForEvent(store,device,3,29)};
       }
       await waitForFile(finish,runtime.assertLive,scheduled?45000:input.paired.armCompletion?18000:12000);
     }

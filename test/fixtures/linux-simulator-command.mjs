@@ -56,7 +56,7 @@ export async function prepareManualSimulator({store,operator,device,device_ids=[
   return {token,context,policy,credential_id:active.id,secret:staged.secret};
 }
 
-async function openSimulatorGate({store,operator,supervision,key,device,manual,successor=false,automatic=false,waitForClockRenewal}){
+async function openSimulatorGate({store,operator,supervision,key,device,manual,successor=false,automatic=false,waitForClockRenewal,openSource}){
   const {sessions,real}=operator,{policy,credential_id,secret}=manual;
   const token=automatic?operator.token(['device.recover','device.command']):manual.token;
   const input=()=> {
@@ -84,18 +84,21 @@ async function openSimulatorGate({store,operator,supervision,key,device,manual,s
   const state=sessions.consumeDeviceAuthorizationRecovery(token,recovery.receipt.id);
   const evidence=sessions.selectDeviceAuthorizationEvidence({...original,request_id:id(),expected_state_ref:state.ref,expected_evidence_ref:null});
   await refresh(automatic);
+  if(openSource){await openSource();await refresh();}
   const renewed=sessions.selectDeviceAuthorizationEvidence({...input(),request_id:id(),expected_state_ref:state.ref,expected_evidence_ref:evidence.ref});
   const resources=sessions.selectInitialDeviceResources({request_id:id(),device_id:device,expected_evidence_ref:renewed.ref});
   const opening=sessions.prepareInitialDeviceOpen({request_id:id(),device_id:device,expected_resource_ref:resources.ref});
-  await store.workerLaunches.openInitialDevice(key,opening.ref);
+  return store.workerLaunches.openInitialDevice(key,opening.ref);
 }
 
 export function openAutomaticSimulator(input){
   return openSimulatorGate({...input,automatic:true});
 }
 
-export async function writeManualSimulator({store,operator,supervision,key,device,manual,value,successor=false}){
-  await openSimulatorGate({store,operator,supervision,key,device,manual,successor});
+export async function writeManualSimulator({store,operator,supervision,key,device,manual,value,successor=false,openTarget}){
+  const openSource=()=>openSimulatorGate({store,operator,supervision,key,device,manual,successor});
+  if(openTarget)await openTarget(openSource);
+  else await openSource();
   const {sessions,real}=operator,{token,context}=manual;
   const control=sessions.getControl(token,device);
   const {adjudication}=await sessions.submitCommand(token,{device_id:device,action_id:'leafseamer.simulator.value.set',capability_version:'1.0.0',

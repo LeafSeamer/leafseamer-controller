@@ -102,12 +102,12 @@ export function commitInitialReady(db,{binding,runtime,id,provider,tick,validate
  repository.commit(commit,'ready',null,1,null);const saved=readInitialReady(db,value.id);
  need(tick()<BigInt(value.expires_tick_ns),'expired');return saved;
 }
-// 执行会话关闭时将仍指向本Ready的公开控制投影撤回；已发生其他控制变更时不覆盖新头。
-export function protectInitialReadies(db,binding,tick){
+// 结算按设备撤回，执行会话关闭时撤回整个会话。两者均只修改仍指向原 Ready 的控制头。
+export function protectInitialReadies(db,binding,tick,readyId=null){
  if(Number(db.pragma('user_version',{simple:true}))<48)return;
  const ids=db.prepare(`SELECT r.ready_id FROM device_initial_ready r JOIN control_record_head h ON h.revision=r.control_revision
   JOIN control_state_source s ON s.source_id=r.control_source_id AND s.device_id=h.device_id
-  WHERE json_extract(r.body_jcs,'$.binding.ipc_session_id')=?`).pluck().all(binding.ipc_session_id);
+  WHERE json_extract(r.body_jcs,'$.binding.ipc_session_id')=? AND (? IS NULL OR r.ready_id=?)`).pluck().all(binding.ipc_session_id,readyId,readyId);
  for(const id of ids){const saved=readInitialReady(db,id),v=saved.value,domain={ref:{clock_domain_id:binding.clock_domain_id,descriptor_digest:binding.descriptor_digest},tick:String(tick())};
   const repository=deviceControlRepository(db,null,()=>domain),commit=crypto.randomUUID();repository.capacity();
   repository.touch('record',{...repository.current('record',v.binding.device_id),gate_state:'protected'},commit);
