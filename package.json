@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "tools/enroll_admin.py",
     "LICENSE",
     "README.md"
   ],
