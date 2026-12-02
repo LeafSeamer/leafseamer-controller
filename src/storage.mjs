@@ -1,4 +1,4 @@
-import {supportsStorageRevision} from './storage-revision.mjs';
+import {currentStorageRevision,supportsStorageRevision} from './storage-revision.mjs';
 import {verifyBackupCommands} from './backup-command-verification.mjs';
 import fs from 'node:fs';
 import canonicalize from 'canonicalize';
@@ -307,6 +307,54 @@ export function initializeStorage(dataDir) {
   return createStorage(dataDir, {service_id:crypto.randomUUID(),database_instance_id:crypto.randomUUID(),
     control_epoch:crypto.randomUUID(),request_epoch:crypto.randomUUID()});
 }
+export function inspectStorage(dataDir) {
+  const file=filename(dataDir);
+  require(fs.lstatSync(file,{throwIfNoEntry:false})?.isFile(),'database_missing');
+  let db;
+  try {
+    db=open(file);
+    return validateStorage(db);
+  } catch(error) {
+    if(error instanceof StorageError)throw error;
+    throw new StorageError(error.code==='SQLITE_BUSY'?'database_in_use':'database_check_failed');
+  } finally { db?.close(); }
+}
+
+const sqliteSidecars=['-wal','-shm','-journal'];
+function removeStagedStorage(stage){
+  const names=new Set(['controller.sqlite',...sqliteSidecars.map(suffix=>'controller.sqlite'+suffix),
+    'controller.sqlite.owner','controller.sqlite.owner-journal']);
+  for(const name of fs.readdirSync(stage)){
+    if(names.has(name)||/^controller-before-v[0-9]+-[a-f0-9-]{36}\.sqlite(-wal|-shm|-journal)?$/.test(name)){
+      fs.unlinkSync(path.join(stage,name));
+    }
+  }
+  fs.rmdirSync(stage);
+}
+
+export async function initializeCurrentStorage(dataDir){
+  const file=filename(dataDir),directory=path.dirname(file);
+  fs.mkdirSync(directory,{recursive:true,mode:0o700});
+  require(['',...sqliteSidecars,'.owner','.owner-journal'].every(suffix=>!fs.lstatSync(file+suffix,{throwIfNoEntry:false})),
+    'database_already_exists');
+  const stage=fs.mkdtempSync(path.join(directory,'.controller-init-')),stagedFile=filename(stage);
+  try {
+    const original=initializeStorage(stage);
+    await migrateStorage(stage,currentStorageRevision);
+    const verified=inspectStorage(stage);
+    require(verified.schema_revision===String(currentStorageRevision)&&
+      ['service_id','database_instance_id','control_epoch','request_epoch'].every(key=>verified[key]===original[key]),'migration_identity_changed');
+    require(sqliteSidecars.every(suffix=>!fs.lstatSync(stagedFile+suffix,{throwIfNoEntry:false})),'database_create_failed');
+    const fd=fs.openSync(stagedFile,'r+');
+    try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    fs.linkSync(stagedFile,file);
+    fs.unlinkSync(stagedFile);
+    return verified;
+  } catch(error){
+    if(error instanceof StorageError)throw error;
+    throw new StorageError(error.code==='EEXIST'?'database_already_exists':'database_create_failed');
+  } finally { removeStagedStorage(stage); }
+}
 function createStorage(dataDir,scope) {
   const file = filename(dataDir);
   fs.mkdirSync(path.dirname(file), {recursive: true, mode: 0o700});
@@ -455,15 +503,7 @@ export async function prepareProtectedRecoveryStorage({sourceFile,receipt,target
     throw new StorageError(error.code==='EEXIST'?'recovery_storage_destination':'recovery_storage_failed');
   } finally {
     source?.close();
-    if(stage){
-      const expected=new Set(['controller.sqlite',...sidecars.map(suffix=>'controller.sqlite'+suffix),'controller.sqlite.owner','controller.sqlite.owner-journal']);
-      for(const name of fs.readdirSync(stage)){
-        if(expected.has(name)||/^controller-before-v[0-9]+-[a-f0-9-]{36}\.sqlite(\-wal|\-shm|\-journal)?$/.test(name)){
-          fs.unlinkSync(path.join(stage,name));
-        }
-      }
-      fs.rmdirSync(stage);
-    }
+    if(stage)removeStagedStorage(stage);
   }
 }
 export async function migrateStorage(dataDir, targetRevision = 70) {

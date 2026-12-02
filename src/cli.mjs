@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import {initializeStorage, migrateStorage, openStorage, StorageError} from './storage.mjs';
+import {initializeCurrentStorage, initializeStorage, inspectStorage, migrateStorage, openStorage, StorageError} from './storage.mjs';
 import {currentStorageRevision} from './storage-revision.mjs';
 import {startController} from './server.mjs';
 import {startProcessHost, initializeProcessHost, upgradeProcessHost, installedCoreDigest, ProcessHostError} from './process-host.mjs';
@@ -35,6 +35,8 @@ try {
     composeCore ? ['--data-dir','--ingress-profile','--bootstrap-policy','--clock-evidence-profile','--pairing-profile','--worker-control','--worker-channel-dir','--installation-source','--reference-provider','--reference-capture'] :
     linuxCore ? ['--data-dir','--host','--port','--bootstrap-policy','--clock-evidence-profile','--pairing-profile','--worker-control','--worker-channel-dir'] :
     localAdmin ? ['--origin','--ca-file'] : command === 'migrate-storage' ? ['--data-dir', '--to-revision'] : ['init-storage', 'init-process-host', 'upgrade-process-host', 'enroll-admin', 'identity-status', 'register-device', 'register-obs-resource'].includes(command) ? ['--data-dir'] : ['start', 'supervise', 'contained-core', 'contained-core-auth'].includes(command) ? ['--data-dir', '--host', '--port', ...(authenticatedCore ? ['--bootstrap-policy', '--supervisor-pipe', '--supervisor-channel','--time-provider-intent'] : []), ...((authenticatedCore || command === 'supervise') ? ['--pairing-profile','--standalone-profile'] : []), ...(command==='supervise'?['--stdin-control']:[])] : [];
+  if(command==='init-storage')allowed.push('--to-revision');
+  if(command==='storage-status')allowed.push('--data-dir');
   if ((!allowed.length && !obsInspector) || args.length % 2) throw new Error('arguments');
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
@@ -54,8 +56,13 @@ try {
   } else if (command === 'init-process-host') {
     emit(await initializeProcessHost(options['--data-dir']));
   } else if (command === 'init-storage') {
-    const identity = initializeStorage(options['--data-dir']);
+    const revision=options['--to-revision'];
+    if(revision!==undefined&&revision!=='current')throw new Error('arguments');
+    const identity = revision==='current'?await initializeCurrentStorage(options['--data-dir']):initializeStorage(options['--data-dir']);
     emit({event: 'storage_initialized', ...identity, ready: false});
+  } else if (command === 'storage-status') {
+    const {authority,service_id,database_instance_id,schema_revision,maintenance_state}=inspectStorage(options['--data-dir']);
+    emit({event:'storage_status',authority,service_id,database_instance_id,schema_revision,maintenance_state,ready:false});
   } else if (command === 'migrate-storage') {
     const target = options['--to-revision'];
     if (target !== undefined && target!=='current' && !/^[1-9][0-9]*$/.test(target)) throw new Error('arguments');

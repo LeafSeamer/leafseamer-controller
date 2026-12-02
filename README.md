@@ -24,9 +24,11 @@ npm run build
 首次显式创建业务库，再启动本机服务。`--data-dir` 必须是绝对路径；以下路径需替换为自己控制的独立目录。
 
 ```sh
-node --disallow-code-generation-from-strings dist/cli.mjs init-storage --data-dir /absolute/controller-data
+node --disallow-code-generation-from-strings dist/cli.mjs init-storage --data-dir /absolute/controller-data --to-revision current
 npm start -- --data-dir /absolute/controller-data --port 8081
 ```
+
+首次安装时，`--to-revision current` 在专用临时目录创建空库，按安装包的迁移序列升级并核验身份，再以同卷硬链接独占发布 `controller.sqlite`。数据卷须支持硬链接，并有空间容纳建库期间的各版临时副本。省略该参数仍创建 Schema 1。若命令中断，先停机保留数据目录，用 `storage-status --data-dir <绝对目录>` 核对已发布的服务身份、数据库身份和版本。该查询不登记服务启动。若仅留下 `.controller-init-*` 临时目录，保留该目录供检查，然后在空目录重新安装。已有实例继续使用显式 `migrate-storage` 升级。
 
 Windows 使用绝对目录参数，运行文件与业务数据分开存放。当前为开发启动入口，尚非 C12 的安装器或受监督生产启动流程；Windows 目录 ACL、Linux 服务账户、TLS 和发行制品仍需各自验收。监听仅允许 `127.0.0.1` 或 `::1`，没有将 HTTP 扩展到远端的开关。
 
