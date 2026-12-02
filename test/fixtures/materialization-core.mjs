@@ -970,6 +970,21 @@ try{
                         original=await commandHttp('GET','/api/v1/commands/'+commandId+'/evidence/'+first.body.items?.[0]?.source_ref.id+'/revisions/1'),
                         prior=await commandHttp('GET','/api/v1/commands/'+commandId+'/evidence?state_revision=4&limit=1'),
                         denied=await code(()=>manager.sessions.getCommandEvidence(manager.token(['command.read']),commandId,{state_revision:'5',limit:1}));
+                      if(input.mode.endsWith('_dispatch_closure')){
+                        const route='/api/v1/commands/'+commandId+'/revisions/';
+                        const firstRecord=await commandHttp('GET',route+'1');
+                        assert.equal(firstRecord.status,200);
+                        assert.equal(firstRecord.body.view,'historical');
+                        assert.equal(firstRecord.body.record.command_id,commandId);
+                        assert.equal(firstRecord.body.record.revision,'1');
+                        assert.deepEqual(firstRecord.body.record.initial_command_ref,accepted.adjudication.command_ref);
+                        const finalRecord=await commandHttp('GET',route+terminalHttp.body.record.revision);
+                        assert.equal(finalRecord.status,200);
+                        assert.equal(finalRecord.body.view,'historical');
+                        assert.deepEqual(finalRecord.body.record,terminalHttp.body.record);
+                        assert.equal((await commandHttp('GET',route+'999')).status,404);
+                        assert.equal((await commandHttp('GET',route+'1',undefined,readOnly)).status,403);
+                      }
                       report({event:'command-evidence',first,second,original,prior,denied});
                     }
 

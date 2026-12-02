@@ -19,7 +19,7 @@ const routes = new Map([
   ['/api/v1/ws-tickets', 'POST'],
 ]);
 const maximumBody = 16384, maximumPending = 16, bodyDeadline = 2000;
-const commandReads=['getCommand','getCommandEvidence','getCommandEvidenceRevision'];
+const commandReads=['getCommand','getCommandRevision','getCommandEvidence','getCommandEvidenceRevision'];
 const commandOperations = ['submitCommand', 'lookupCommandAdmission', 'rejectCommandAdmission',...commandReads];
 const controlWrites=['acquireControl','releaseControl','offerTransfer','acceptTransfer','cancelTransfer'];
 const controlOperations=['getControl','getControlOperation','getTransfer','lookupControlRequest',...controlWrites];
@@ -261,6 +261,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
         }
       } else if(commandReads.includes(operation)){
         const proof=tokenInput(req),p=request.parameters.path,read=()=>operation==='getCommand'?sessions.getCommand(proof,p.command_id):
+          operation==='getCommandRevision'?sessions.getCommandRevision(proof,p.command_id,p.revision):
           operation==='getCommandEvidence'?sessions.getCommandEvidence(proof,p.command_id,request.parameters.query):sessions.getCommandEvidenceRevision(proof,p.command_id,p.evidence_id,p.revision),data=read();
         await reply(res,request,200,null,{data,beforeSend(){if(canonical(read())!==canonical(data))reject('command_binding');}});
       } else if (commandOperations.includes(operation)) {
@@ -405,7 +406,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
       void serveLocalManagement(req, res, localExtensionPath).catch(() => empty(res, 503)); return true;
     }
     const pathname = req.url?.split('?')[0];
-    const method = routes.get(pathname) ?? (subscriptionItem.test(pathname)?'GET, DELETE':subscriptionReadPath.test(pathname)||/^\/api\/v1\/commands\/[^/]+(?:\/evidence(?:\/[^/]+\/revisions\/[^/]+)?)?$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/(?:control|capabilities|scene-catalog)$/.test(pathname)||/^\/api\/v1\/control-operations\/[^/]+$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+$/.test(pathname)?'GET':
+    const method = routes.get(pathname) ?? (subscriptionItem.test(pathname)?'GET, DELETE':subscriptionReadPath.test(pathname)||/^\/api\/v1\/commands\/[^/]+(?:\/revisions\/[^/]+|\/evidence(?:\/[^/]+\/revisions\/[^/]+)?)?$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/(?:control|capabilities|scene-catalog)$/.test(pathname)||/^\/api\/v1\/control-operations\/[^/]+$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+$/.test(pathname)?'GET':
       /^\/api\/v1\/devices\/[^/]+\/control\/(acquire|release|transfers)$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+\/(accept|cancel)$/.test(pathname)||pathname==='/api/v1/control-requests/lookup'?'POST':null);
     if (!method) return false;
     if (!method.split(', ').includes(req.method)) { empty(res, 405, {Allow: method}); return true; }

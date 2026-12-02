@@ -438,6 +438,7 @@ function readLifecycle(db,initial){
 export function readPreparedCommandRecord(db,initial,final){return readLifecycleRevision(db,initial,[2,final.value.commit_id]);}
 export function readCommandRevision(db,id,revision){
  const initial=readOriginalRecord(db,id);if(revision==='1')return initial;
+ need(Number(db.pragma('user_version',{simple:true}))>=50,'not_found');
  const head=db.prepare('SELECT revision,commit_id FROM command_lifecycle_revision WHERE command_id=? AND CAST(revision AS TEXT)=?').raw().get(id,revision);
  need(head,'not_found');return readLifecycleRevision(db,initial,head);
 }

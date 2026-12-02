@@ -70,6 +70,19 @@ export function commandAdmissionStore({db, binding, writer, time, authorizeToken
     const proof = authenticate(input, permission); if (proof.denied) return proof;
     ownership(proof, identity.key); return proof;
   }
+  function commandView(input,id,revision){
+    available();if(Number(service.schema_revision)<49)fail('command_admission_unavailable');
+    assertCurrentProjection();
+    return deliver(writer(()=>{
+      const proof=authenticate(input,'command.read');if(proof.denied)return proof;
+      const row=rows(db,'SELECT c.command_id FROM ca_command_initial c JOIN ca_request_key k USING(key_id) JOIN ca_namespace n USING(namespace_id) WHERE c.command_id=? AND n.issuer_id=? AND n.issuer_epoch=? AND n.principal_id=?',
+        id,proof.issuer_id,proof.issuer_epoch,proof.principal_id)[0];
+      if(!row)fail('command_not_found');
+      const saved=revision===null?readCommandRecord(db,id):readCommandRevision(db,id,revision);
+      const last=recheck(input,'command.read',saved.adjudication.identity);if(last.denied)return last;
+      return {view:revision===null?'current':'historical',record:saved.record};
+    }));
+  }
   function lookup(input, identity) {
     const proof = recheck(input, 'command.read', identity); if (proof.denied) return proof;
     const found = find(identity);
@@ -202,17 +215,10 @@ export function commandAdmissionStore({db, binding, writer, time, authorizeToken
       if(created&&Number(service.schema_revision)>=51)queueCommand?.(result.command_ref.object_id);
       return withStatus?{adjudication:result,replay:!created}:result;
     },
-    getCommand(input,id){
-      available();if(Number(service.schema_revision)<49)fail('command_admission_unavailable');
-      assertCurrentProjection();
-      return deliver(writer(()=>{
-        const proof=authenticate(input,'command.read');if(proof.denied)return proof;
-        const row=rows(db,'SELECT c.command_id FROM ca_command_initial c JOIN ca_request_key k USING(key_id) JOIN ca_namespace n USING(namespace_id) WHERE c.command_id=? AND n.issuer_id=? AND n.issuer_epoch=? AND n.principal_id=?',
-          id,proof.issuer_id,proof.issuer_epoch,proof.principal_id)[0];
-        if(!row)fail('command_not_found');const saved=readCommandRecord(db,id);
-        const last=recheck(input,'command.read',saved.adjudication.identity);if(last.denied)return last;
-        return {view:'current',record:saved.record};
-      }));
+    getCommand(input,id){return commandView(input,id,null);},
+    getCommandRevision(input,id,revision){
+      if(typeof revision!=='string'||!/^[1-9][0-9]{0,19}$/.test(revision))fail('command_request_invalid');
+      return commandView(input,id,revision);
     },
     getCommandEvidence(input,id,query){
       return evidenceRead(input,id,()=>{

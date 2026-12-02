@@ -778,6 +778,8 @@ submitCommand对已有键先按当前command.read查询原裁决，旧context到
 
 `GET /api/v1/commands/{command_id}`要求当前人员command.read及原命名空间归属，返回静态SDK严格校验的完整当前记录。缺少应用参考时间时`accepted_at`明确为null，不用认证时钟或机器墙钟补填；定时命令拒绝。受理初始记录为`queued/pending/not_sent/clear`、空attempt和空证据，不把受理视为已发送。排队claim不占用设备hold；初始资源当前性只能采用同Ready且无attempt的完整受理后继，任何其他历史或出站帧仍拒绝。
 
+使用 `GET /api/v1/commands/{command_id}/revisions/{revision}` 可读取本人命令的指定修订。修订号为从 1 开始的十进制字符串。响应包含 `view: historical` 和该修订的完整记录及摘要。命令已进入终态时仍可读取受理原件。当前人员须有 `command.read` 且属于原命名空间。指定修订不存在时返回 404。
+
 开发限额为4096个保留请求键、4096条命令、每设备8条排队claim，每命令至多一次attempt及8字节编码预算；这些固定限额尚未经过生产容量测量。资格到期后仍可凭当前读取权限查询命令及原受理裁决；新命令拒绝。schema55已接入固定内存首次命令的发送后终态；后续恢复和重复运行资格仍未完成，业务就绪继续503。
 
 schema50增加独立后台队列维护，每次处理至多16条，GET不写状态。原排队截止到达时保存`finished/expired`；Ready到期或执行会话已有持久关闭记录时保存`finished/blocked`。这两类终态仅适用于无attempt、无hold、无Ownership且实际出站日志只有握手、初始FENCE和OPEN的排队命令；它们保持`not_sent/clear`并锁存自动化暂停，不能复活或改写结论。完成后释放排队计数，原请求键、受理裁决、原始元数据和历史初始修订仍保留。
