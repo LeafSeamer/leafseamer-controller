@@ -61,12 +61,15 @@ test('显式运行刷新共享同一观察，失败撤回后不能靠刷新复�
 test('真实业务writer采用完整worker回执与审计，查原不激活，重启保留历史并撤回',{timeout:20000},async t=>{
  const x=await ready(t),result=await x.runtime.adopt(x.key);
  assert.equal(result.ref.kind,'runtime_binding');assert.equal(result.binding.gate_state,'closed');assert.deepEqual(result.binding.launch_intent,x.intent);
+ assert.throws(()=>{result.binding.launch_intent.object_scope.kind='changed';},TypeError);
+ assert.throws(()=>{result.ref.revision='2';},TypeError);
  assert.deepEqual(x.runtime.current(x.key),result);assert.deepEqual(await x.runtime.adopt(x.key),result);
  x.a.real.stop();x.f.close();
  inspect(x.f.dir,db=>{assert.equal(db.prepare('SELECT count(*) FROM worker_runtime_binding').pluck().get(),1);
   assert.equal(db.prepare('SELECT count(*) FROM worker_runtime_commit').pluck().get(),1);assert.throws(()=>db.exec('DELETE FROM worker_runtime_binding'),/immutable_runtime/);});
  x.f.reopen();const history=x.f.store.workerLaunches.runtime.query(x.key);
  assert.equal(history.current_boot,false);assert.ok(history.withdrawal);assert.deepEqual(history.ref,result.ref);
+ assert.equal(result.withdrawal,null);assert.ok(Object.isFrozen(history.withdrawal));
  await assert.rejects(x.f.store.workerLaunches.runtime.adopt(x.key),/worker_runtime_preparation/);
 });
 test('等待安装来源时审批撤销，错成员/组/域回执均不能进入核心运行绑定',{timeout:20000},async t=>{

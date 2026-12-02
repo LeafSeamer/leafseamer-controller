@@ -55,9 +55,10 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
   function view(row){
     if(!row)return null;
     const intent=readLaunchIntent(row.intent_jcs,row.intent_digest);
-    return deepFreeze({preparation_id:row.preparation_id,transaction_id:row.transaction_id,service_boot_id:row.service_boot_id,
-      intent,ref:{kind:'launch_intent',authority_service_id:service.service_id,database_instance_id:service.database_instance_id,
-        object_id:row.launch_id,revision:'1',digest:row.intent_digest},current_boot:row.service_boot_id===bootId});
+    const ref=Object.freeze({kind:'launch_intent',authority_service_id:service.service_id,database_instance_id:service.database_instance_id,
+      object_id:row.launch_id,revision:'1',digest:row.intent_digest});
+    return Object.freeze({preparation_id:row.preparation_id,transaction_id:row.transaction_id,service_boot_id:row.service_boot_id,
+      intent,ref,current_boot:row.service_boot_id===bootId});
   }
   function key(value){
     need(value&&Object.keys(value).sort().join(',')==='launch_id,launch_intent_digest'&&id(value.launch_id)&&
