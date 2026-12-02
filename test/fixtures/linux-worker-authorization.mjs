@@ -25,6 +25,7 @@ const compose=process.argv[2]==='contained-compose-linux';
 const inputFile=compose?path.join('/var/lib/leafseamer','worker-test.json'):process.argv[2];
 const input=JSON.parse(fs.readFileSync(inputFile,'utf8'));
 const cleanup=[],scheduled=input.paired?.scheduledDispatch===true;
+const pairedReference=scheduled||input.paired?.trustedEventTime===true;
 const fixture={after(fn){cleanup.unshift(fn);}};
 function publishFixtureFile(file,content){
   const temporary=file+'.tmp';
@@ -105,7 +106,7 @@ try{
   }
   const capabilityTemplate=input.channelDirectory?JSON.parse(fs.readFileSync(new URL('../../dist/simulator-control-capability.json',import.meta.url),'utf8')):undefined;
   let targetDevice=null;
-  const x=await setup(fixture,{revision:scheduled?113:109,directory:input.data,installation,capabilityTemplate,withEnrolledIssuer:!!input.paired,
+  const x=await setup(fixture,{revision:pairedReference?113:109,directory:input.data,installation,capabilityTemplate,withEnrolledIssuer:!!input.paired,
     reviewedActions:capabilityTemplate?.actions.map(action=>action.action_id),prepareBindings({f,api,request}){
     if(!input.paired?.armPreflight)return;
     targetDevice=f.store.registerDevice({request_id:'target-device',device_kind:'simulator',display_name:'模拟器动作目标'}).device_id;
@@ -125,7 +126,7 @@ try{
   const withdrawal=input.paired?.scheduledReferenceWithdrawal?scheduledReferenceWithdrawal({databasePath:path.join(input.data,'controller.sqlite'),
     tick:()=>clock.tick(),report:value=>process.stdout.write(JSON.stringify(value)+'\n')}):null;
   if(withdrawal)fixture.after(withdrawal.close);
-  const installedReference=scheduled?await admitSimulatorReference(fixture,{store,runtime,clock,withdrawal}):null;
+  const installedReference=pairedReference?await admitSimulatorReference(fixture,{store,runtime,clock,withdrawal}):null;
   const referenceBinding=store.bindCoreRuntime(binding,policy,supervision,installedReference?.provider);
   store.extensionInstallations.bindRuntimeSource(supervision);
   store.workerLaunches.runtime.bindSource(supervision);
@@ -265,7 +266,7 @@ try{
       await assert.rejects(start.create(key,proof),{code:'worker_authorization_creation_attempted'});
     }
   }
-  a.sessions.revokeExtensionApproval(scheduled?a.token():token,{request_id:'revoke',approval_ref:approved.approval_ref,reason:'测试撤销'});
+  a.sessions.revokeExtensionApproval(pairedReference?a.token():token,{request_id:'revoke',approval_ref:approved.approval_ref,reason:'测试撤销'});
   const fence=await start.synchronize();
   assert.deepEqual(fence.items,[{...key,disposition:'deny'}]);
   const terminal=adopted?'retired':'rejected';
