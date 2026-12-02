@@ -544,7 +544,8 @@ if(input.runtime){
   const armTarget=input.automation_peer?.arm_target;
   const permissions=['control.read','control.acquire','device.command','device.recover','command.read','command.evidence.read','command.cancel','request.create',...(automaticReady||armTarget||input.obs_resume||input.obs_export_restart||obsRestart||input.mode.endsWith('_successor_control')||input.mode.includes('_control_queued')||input.mode.endsWith('_control_unresolved')?['control.release']:[])];
   if(obsOpen)permissions.push('device.read');
-  const before=manager.sessions.localPermissions(manager.auth);manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...new Set([...before.permissions,...permissions,...(input.gui?['device.read']:[])])]});
+  const browserPermissions=input.gui?['device.read',...(input.gui.control?['control.transfer']:[])]:[];
+  const before=manager.sessions.localPermissions(manager.auth);manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...new Set([...before.permissions,...permissions,...browserPermissions])]});
   commandToken=manager.token(permissions);const device=intent.object_scope.device_ids[0],{contractSelection:selection}=await import('../../dist/sdk/index.mjs');
   const context=manager.sessions.createRequestContext(commandToken,{audience:business.identity.service_id,
    operations:automaticReady||armTarget||input.obs_resume||obsRestart?['acquireControl','releaseControl','submitCommand']:['acquireControl','submitCommand'],selection,ttl_ms:60000,max_unique_requests:8});
