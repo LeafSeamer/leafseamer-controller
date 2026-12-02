@@ -199,7 +199,7 @@ try {
         const result=await linuxChannel.accept({identity,source:openNativeClock()});
         if(artifactDigest===undefined)return result;
         const {openLinuxReferenceProvider}=await import('./linux-reference-provider.mjs');
-        const referenceProvider=await openLinuxReferenceProvider({core:result.binding,artifactDigest,
+        const referenceProvider=await openLinuxReferenceProvider({core:result.binding,serviceRole:'controller',artifactDigest,
           timeoutMs:policy.bootstrap_timeout_ms,assertLive:result.assertLive});
         return {...result,referenceProvider,referenceCapture:capture};
       };

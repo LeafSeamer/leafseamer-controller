@@ -65,7 +65,7 @@ export async function readLinuxReferenceProvider(socket,{core,artifactDigest,ass
   return Object.freeze({provider:frame.provider,socket,assertCurrent,...(retirement&&{retirement:true})});
 }
 
-function bindRetirement(socket,{core,assertCurrent}){
+function bindRetirement(socket,{core,serviceRole,assertCurrent}){
   const lifetime=2000000000n,confirmed=new WeakMap();
   let pending=false;
   return {
@@ -94,6 +94,8 @@ function bindRetirement(socket,{core,assertCurrent}){
         if(record===null)return null;
         const proof=record?.evidence,validHash=value=>typeof value==='string'&&/^sha256:[a-f0-9]{64}$/.test(value);
         const confirmedEmpty=value=>fields(value,'active_processes')&&value.active_processes===0;
+        const stem='leafseamer_'+key.generation_id.replaceAll('-','')+'_'+serviceRole;
+        const systemdPath='/'+stem+'.slice/'+stem+'-reference.slice';
         check(fields(record,'admission_receipt,core_exit,core_receipt_id,endpoint_evidence_digest,evidence,format,generation_id,launch_intent,process_observation,provider_exit,retirement_digest')&&
           record.format==='leafseamer-linux-reference-retired/1'&&record.generation_id===key.generation_id&&record.core_receipt_id===key.core_receipt_id&&
           same(record.admission_receipt,original.admission_receipt)&&same(record.launch_intent,intent)&&same(record.process_observation,original.process_observation)&&
@@ -101,7 +103,8 @@ function bindRetirement(socket,{core,assertCurrent}){
           validHash(record.endpoint_evidence_digest)&&validHash(record.retirement_digest)&&
           fields(proof,'group,group_path,provider_pid,start_ticks')&&proof.provider_pid===original.process_observation.provider_pid&&
           proof.start_ticks===original.process_observation.start_ticks&&fields(proof.group,'device,inode')&&integer(proof.group.device)&&
-          integer(proof.group.inode)&&typeof proof.group_path==='string'&&proof.group_path.endsWith('/reference'),code);
+          integer(proof.group.inode)&&typeof proof.group_path==='string'&&(proof.group_path.endsWith('/reference')||
+            (serviceRole==='controller'||serviceRole==='seamer')&&proof.group_path===systemdPath),code);
         const observed={format:'leafseamer-time-provider-retirement-observation/1',record,
           receiving_domain_ref:structuredClone(scope),received_tick_ns:String(received)};
         confirmed.set(observed,{tick,deadline,text:canonicalize(observed)});
@@ -117,7 +120,7 @@ function bindRetirement(socket,{core,assertCurrent}){
   };
 }
 
-export async function openLinuxReferenceProvider({core,artifactDigest,timeoutMs,assertLive}){
+export async function openLinuxReferenceProvider({core,serviceRole,artifactDigest,timeoutMs,assertLive}){
   check(process.platform==='linux'&&/^sha256:[a-f0-9]{64}$/.test(artifactDigest),'bootstrap_linux_reference_options');
   const directory='/etc/leafseamer/bootstrap';
   for(const filename of ['/etc','/etc/leafseamer',directory]){
@@ -150,6 +153,6 @@ export async function openLinuxReferenceProvider({core,artifactDigest,timeoutMs,
       check(!retired.destroyed&&live.dev===bound.dev&&live.ino===bound.ino,'bootstrap_linux_reference_retirement');
     };
     trust();
-    return Object.freeze({...accepted,...bindRetirement(retired,{core,assertCurrent:trust})});
+    return Object.freeze({...accepted,...bindRetirement(retired,{core,serviceRole,assertCurrent:trust})});
   }catch(error){socket.destroy();retired?.destroy();throw error;}
 }
