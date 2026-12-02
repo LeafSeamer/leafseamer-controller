@@ -8,7 +8,7 @@ import {createIntrospectionEndpoint} from '../../dist/introspection-http.mjs';
 import {createSubscriptionEndpoint} from '../../dist/service-subscription-http.mjs';
 import {startRunProtectionDelivery} from '../../dist/run-approval-protection-completion.mjs';
 export async function automationPeer({business,manager,config,device,refresh,report,publishBufferedEvent=null,configurePublicationGui=null,readReferenceBundle=null,
- openArmTarget=null,publishArmedEvent=null,readExecutionState=null}){
+ openArmTarget=null,publishArmedEvent=null,readExecutionState=null,readRecoveryTargetEffect=null}){
  const identity={service_id:business.identity.service_id,database_instance_id:business.identity.database_instance_id,service_kind:'controller',
   issuer_id:manager.logged.session.issuer_id,issuer_epoch:manager.logged.session.issuer_epoch,credential_id:crypto.randomUUID()};
  let failureCount=0;const trace=(name,fn)=>(...args)=>{const failed=error=>{if(failureCount++<32)report({event:'peer-transport-failure',method:name,code:error.code,stack:error.stack});throw error;};try{const value=fn(...args);return value?.then?value.catch(failed):value;}catch(error){return failed(error);}};
@@ -27,7 +27,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   if(!armedEventRequested)return preparations.prepareEligibility(binding,socket,request);
   const grant=canonicalize(request);
   // 首次查验用于封存触发计划，后一次才是同一计划首动作的资格查验。
-  if(grant===triggerPlanGrant&&!targetOpening){
+  if(grant===triggerPlanGrant&&!targetOpening&&!config.recovery_execute){
    targetOpening=openArmTarget();
    targetOpening.catch(()=>{});
   }
@@ -44,10 +44,11 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   runControlObservation:endorsements?trace('runControlObservation',endorsements.readControlsForPeer):null,
   runPreparations:preparations?{prepare:trace('prepareRun',preparations.prepare),lookup:trace('lookupRunPreparation',preparations.lookup),
    prepareEligibility:trace('prepareRunEligibility',prepareEligibility)}:null,
-  automationCommands:commands&&(publishArmedEvent||config.scheduled_admission)?{...commands,submit:trace('submitAutomationCommand',async(...args)=>{
+  automationCommands:commands&&(publishArmedEvent||config.scheduled_admission)?{...commands,submit:trace('submitAutomationCommand',async(binding,socket,request)=>{
+   if(config.recovery_execute&&request.action.execution_ref.revision==='2')targetOpening??=openArmTarget();
    if(!targetOpening)throw Error('automation_target_opening_missing');
    await targetOpening;
-   const response=await commands.submit(...args),reference=response.adjudication.command_ref;
+   const response=await commands.submit(binding,socket,request),reference=response.adjudication.command_ref;
    if(response.created&&reference){
     report({event:'automation-target-accepted',reference});
     if(config.scheduled_admission&&!config.scheduled_dispatch)return response;
@@ -87,6 +88,12 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   if(command==='sourceSnapshotCut')return business.workerLaunches.eventScopes.snapshotCut(value);
   if(command==='publishBufferedEvent'&&publishBufferedEvent)return publishBufferedEvent();
   if(command==='openArmTarget'&&openArmTarget)return openArmTarget();
+  if(command==='openRecoveryTarget'&&config.recovery_execute&&openArmTarget){
+   targetOpening??=openArmTarget();
+   targetOpening.catch(()=>{});
+   return true;
+  }
+  if(command==='readRecoveryTargetEffect'&&readRecoveryTargetEffect)return readRecoveryTargetEffect();
   if(command==='publishArmedEvent'&&publishArmedEvent){armedEventRequested=true;return publishArmedEvent();}
   if(command==='revokeEventScope')return business.workerLaunches.eventScopes.revoke(value);
   if(command==='createConsumer')return manager.sessions.createServicePrincipal(manager.auth,{request_id:crypto.randomUUID(),display_name:'集成消费者',purpose:'event_consumer'});
@@ -105,22 +112,28 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   }
   if(command==='checkRunApproval')return (await endorsements.prepareRunApproval(value.binding_id,value.approval_ref)).eligibility;
   if(command==='readRunInitiator')return transport.readRunInitiator(value.binding_id,value.operation_ref);
-  if(command==='issueIdentity'){
+  const renewRecoveryIdentity=command==='renewRecoveryIdentity'&&config.recovery_execute;
+  if(command==='issueIdentity'||renewRecoveryIdentity){
    const record=api.get(manager.auth,value),now=manager.real.current(),permissions=['auth.manage','auth.read','request.create','request.read','definition.read','definition.edit'];
+   const principal_id=manager.logged.session.principal_id,audience=record.peer_service_id;
    if(config.incremental_source_event){
     permissions.push('definition.publish','run.approve','run.arm','run.manage','run.read');
     if(config.scheduled_admission)permissions.push('schedule.read','schedule.publish','schedule.activate');
     if(config.recovery_reconciliation)permissions.push('run.approval.revoke','run.resume');
-    const current=manager.sessions.localPermissions(manager.auth),principal_id=manager.logged.session.principal_id;
+    const current=manager.sessions.localPermissions(manager.auth);
     if(!current.permissions.includes('grant.manage'))manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id,
      expected_revision:current.revision,permissions:[...current.permissions,'grant.manage','grant.read']});
    }
-   manager.sessions.remotePermissions.replace(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,audience:record.peer_service_id,
-    pairing_ref:{id:record.binding_id,revision:record.revision,digest:record.digest},expected_revision:null,permissions,
-    not_before_ns:String(BigInt(now.lower_ns)>BigInt(record.not_before_ns)?BigInt(now.lower_ns):BigInt(record.not_before_ns)),
+   const pairing_ref={id:record.binding_id,revision:record.revision,digest:record.digest};
+   const prior=renewRecoveryIdentity?manager.sessions.remotePermissions.get(manager.auth,principal_id,audience):null;
+   if(renewRecoveryIdentity&&(!prior||canonicalize(prior.pairing_ref)!==canonicalize(pairing_ref)||
+      canonicalize(prior.permissions)!==canonicalize([...permissions].sort())))throw Error('recovery_identity_scope');
+   manager.sessions.remotePermissions.replace(manager.auth,{request_id:crypto.randomUUID(),principal_id,audience,
+    pairing_ref,expected_revision:prior?.revision??null,permissions,
+    not_before_ns:prior?.not_before_ns??String(BigInt(now.lower_ns)>BigInt(record.not_before_ns)?BigInt(now.lower_ns):BigInt(record.not_before_ns)),
     expires_ns:String(BigInt(now.upper_ns)+60000000000n<BigInt(record.expires_ns)?BigInt(now.upper_ns)+60000000000n:BigInt(record.expires_ns))});
-   const result=await manager.sessions.issueToken(manager.auth,{request_id:crypto.randomUUID(),audience:record.peer_service_id,requested_scopes:permissions});
-   return {token:'v1.'+result.token.token_id+'.'+result.secret,principal_id:manager.logged.session.principal_id};
+   const result=await manager.sessions.issueToken(manager.auth,{request_id:crypto.randomUUID(),audience,requested_scopes:permissions});
+   return {token:'v1.'+result.token.token_id+'.'+result.secret,principal_id};
   }
   if(command==='finish')return true;
   throw new Error('automation_peer_command');

@@ -122,7 +122,8 @@ test('实际双向TLS完成一次性证明、分别批准和撤销，拒绝未�
 
 test('人员发起原件经真实双向 TLS 读取，未激活、错摘要及释放前变化均拒绝',{timeout:120000},async t=>{
  const {leaves:[am,bm],ca}=peerCertificates(),runtime_domain_ref={id:id()};
- const clock={pairingSample(){const utc=String(BigInt(Date.now())*1000000n);return {lower_ns:utc,upper_ns:utc,tick_ns:String(process.hrtime.bigint()),runtime_domain_ref};}};
+ let upperOverride=null;
+ const clock={pairingSample(){const utc=String(BigInt(Date.now())*1000000n);return {lower_ns:utc,upper_ns:upperOverride??utc,tick_ns:String(process.hrtime.bigint()),runtime_domain_ref};}};
  let original,releaseChecks=0,changeBeforeRelease=false,state='staged';
  async function configuredEndpoint(service_kind,material,runInitiator=null){
   const identity={service_id:id(),database_instance_id:id(),service_kind,issuer_id:id(),issuer_epoch:id(),credential_id:id()};
@@ -158,6 +159,9 @@ test('人员发起原件经真实双向 TLS 读取，未激活、错摘要及释
  assert.deepEqual(denied,{status:403,body:''});assert.equal(releaseChecks,0);
  state='activated';
  assert.deepEqual(await read(),original);assert.equal(releaseChecks,2);
+ upperOverride=String(BigInt(new crypto.X509Certificate(bm.cert).validToDate.getTime())*1000000n);
+ await assert.rejects(read(),{code:'peer_pairing_certificate_expired'});assert.equal(releaseChecks,2);
+ upperOverride=null;
  await assert.rejects(read({...operation_ref,digest:digest('wrong operation digest')}),{code:'peer_pairing_response'});
  releaseChecks=0;changeBeforeRelease=true;await assert.rejects(read(),{code:'peer_pairing_response'});assert.equal(releaseChecks,2);
 });

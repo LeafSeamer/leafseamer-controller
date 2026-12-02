@@ -56,7 +56,10 @@ function certificate(pem,ca=false){
   x.signatureAlgorithmOid==='1.2.840.10045.4.3.2'&&duration>0n&&duration<=(ca?1827n:90n)*day,'certificate_profile');
  if(!ca)need(x.keyUsage?.includes('1.3.6.1.5.5.7.3.1')&&x.keyUsage.includes('1.3.6.1.5.5.7.3.2'),'certificate_usage');return x;
 }
-function inTime(x,clock){const current=clock.pairingSample();need(BigInt(current.lower_ns)>=BigInt(x.validFromDate.getTime())*1000000n&&BigInt(current.upper_ns)<BigInt(x.validToDate.getTime())*1000000n,'certificate_expired');}
+function certificatesCurrent(chain,clock){
+ const current=clock.pairingSample(),lower=BigInt(current.lower_ns),upper=BigInt(current.upper_ns);
+ for(const x of new Set(chain))need(lower>=BigInt(x.validFromDate.getTime())*1000000n&&upper<BigInt(x.validToDate.getTime())*1000000n,'certificate_expired');
+}
 function name(x,host){need(typeof host==='string'&&host.length>0&&host.length<=253,'certificate_name');
  need(isIP(host)?x.checkIP(host)===host:x.checkHost(host,{subject:'never',wildcards:false,partialWildcards:false,multiLabelWildcards:false,singleLabelSubdomains:false})===host,'certificate_name');}
 function endpoint(origin,serverName){const url=new URL(origin);need(url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname==='/'&&url.origin===origin,'endpoint');
@@ -82,13 +85,13 @@ export async function startPeerPairingTransport({pairings,clock,identity,cert,ke
   !Object.keys(req.headers).some(header=>header.startsWith('x-forwarded-')),'endpoint');
  const validate=(socket,peer)=>{
   need(socket instanceof TLSSocket&&socket.encrypted&&socket.authorized&&socket.getProtocol()==='TLSv1.3'&&!socket.isSessionReused(),'tls');
-  const remote=socket.getPeerX509Certificate();need(remote&&same(pairingCertificate(remote.raw),pairingCertificate(peer.cert)),'certificate_binding');
-  const checked=certificate(remote.raw);name(checked,peer.server_name);inTime(checked,clock);inTime(local,clock);inTime(localRoot,clock);
-  const issuer=roots.find(root=>checked.checkIssued(root)&&checked.verify(root.publicKey));need(issuer,'certificate_chain');inTime(issuer,clock);
+  const remote=socket.getPeerX509Certificate();need(remote?.raw.equals(peer.certificate.raw),'certificate_binding');
+  certificatesCurrent(peer.chain,clock);
+  return peer.certificateIdentity;
  };
  const current=(bindingId,socket,reference=null)=>{need(!closed&&peers,'configuration_missing');const record=reference?pairings.requireActivatedInTransaction(reference):pairings.currentPending(bindingId),peer=peers.find(p=>p.identity.service_id===record.peer_service_id);
-  need(peer,'peer');validate(socket,peer);const party=record.transcript.parties.find(p=>p.service_id===peer.identity.service_id);
-  need(same(pairingCertificate(socket.getPeerX509Certificate().raw),{certificate_der_sha256:party.certificate_der_sha256,spki_sha256:party.spki_sha256}),'certificate_binding');return record;};
+  need(peer,'peer');const certificateIdentity=validate(socket,peer),party=record.transcript.parties.find(p=>p.service_id===peer.identity.service_id);
+  need(same(certificateIdentity,{certificate_der_sha256:party.certificate_der_sha256,spki_sha256:party.spki_sha256}),'certificate_binding');return record;};
  const readRunRecord={'approval-proposals':runProposal,'run-approval-endorsements':runEndorsement,'run-approval-control-observations':runControlObservation,
   'run-approvals':runApproval,'run-operations':runInitiator,'arm-plans':runArmPlan,'recovery-operations':runRecoveryInitiator,'recovery-plans':runRecoveryPlan};
  const server=https.createServer({key,cert,ca:roots.map(root=>root.toString()),requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',maxVersion:'TLSv1.3',
@@ -555,14 +558,16 @@ export async function startPeerPairingTransport({pairings,clock,identity,cert,ke
  const subscriptionMonitor=subscriptions?setInterval(()=>{try{subscriptions.sweep();websocketServer?.sweep();}catch{websocketServer?.sweep();}},250):null;subscriptionMonitor?.unref();
  const api=Object.freeze({origin,configuration:structuredClone(localConfiguration),
   bindPeers(values){need(!peers&&Array.isArray(values)&&values.length<=64,'configuration');const next=values.map(p=>{
-   const x=certificate(p.cert),ep=endpoint(p.origin,p.server_name);name(x,ep.server_name);need(roots.some(root=>x.checkIssued(root)&&x.verify(root.publicKey))&&/^sha256:[0-9a-f]{64}$/.test(p.trust_bundle_digest),'certificate_chain');
-   return {...structuredClone(p),...ep};});
-   need(new Set([localConfiguration.spki_sha256,...next.map(p=>pairingCertificate(p.cert).spki_sha256)]).size===next.length+1,'certificate_service_alias');
+   const x=certificate(p.cert),ep=endpoint(p.origin,p.server_name);name(x,ep.server_name);
+   const issuer=roots.find(root=>x.checkIssued(root)&&x.verify(root.publicKey));
+   need(issuer&&/^sha256:[0-9a-f]{64}$/.test(p.trust_bundle_digest),'certificate_chain');
+   // 仅复用配置时验证的静态证书原件。活连接的完整 DER 与整条证书链的期限逐次核验。
+   return {...structuredClone(p),...ep,certificate:x,certificateIdentity:pairingCertificate(x.raw),chain:[local,localRoot,x,issuer]};});
+   need(new Set([localConfiguration.spki_sha256,...next.map(p=>p.certificateIdentity.spki_sha256)]).size===next.length+1,'certificate_service_alias');
    const signer=identity.service_kind==='controller'?Object.freeze({certificate:local,check(serviceId){
     need(!closed,'closed');const peer=next.find(item=>item.identity.service_id===serviceId);need(peer,'peer');
-    const remote=certificate(peer.cert),root=roots.find(item=>remote.checkIssued(item)&&remote.verify(item.publicKey));need(root,'certificate_chain');
-    const chain=[local,localRoot,remote,root];for(const item of new Set(chain))inTime(item,clock);
-    return BigInt(Math.min(...chain.map(item=>item.validToDate.getTime())))*1000000n;
+    certificatesCurrent(peer.chain,clock);
+    return BigInt(Math.min(...peer.chain.map(item=>item.validToDate.getTime())))*1000000n;
    },sign(body){return signFirstPairingAuthorization(body,local,privateKey);}}):null;
    need(!closed,'closed');pairings.bindConfiguration({local:localConfiguration,peers:next.map(p=>describe(p.identity,p.cert,endpoint(p.origin,p.server_name),p.trust_bundle_digest))},signer);peers=next;
    if(sessionDenials)delivery=startSessionDenialDelivery({store:sessionDenials,transport:api});

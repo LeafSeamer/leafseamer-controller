@@ -363,6 +363,8 @@ if(input.automation_peer){
   readReferenceBundle:referencePublication?.readBundle,
   publishBufferedEvent:incremental?publishSecond:null,configurePublicationGui,
   openArmTarget:input.automation_peer.arm_target?()=>openAutomationTarget(input.automation_peer.arm_target):null,
+  readRecoveryTargetEffect:input.automation_peer.recovery_execute?async()=>
+   (await moduleClient.captureBaseline(input.automation_peer.arm_target)).body.value:null,
   readExecutionState:()=>executionClient.state,
   publishArmedEvent:input.automation_peer.verify_armed_target_dispatch?publishArmedEvent:null});
  report({event:'event-source-published',published:moduleClient.publishedEvents(device)});
