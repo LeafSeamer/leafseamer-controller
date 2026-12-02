@@ -46,7 +46,7 @@ async function startCommandHttp(material){
   confirmCommandResult(...args){try{return manager.sessions.confirmCommandResult(...args);}
    catch(error){report({event:'http-command-error',stage:'confirm',code:error.code,cause:error.cause?.code});throw error;}}};
  handler=createAuthenticationHttp({serviceId:business.identity.service_id,databaseInstanceId:business.identity.database_instance_id,
-  serviceBootId:receipt.member_boot_id,sessions,origin,onFailure:value=>report({event:'http-handler-failure',...value})});
+  serviceBootId:receipt.member_boot_id,sessions,origin,localAccounts:input.gui?.transfer===true,onFailure:value=>report({event:'http-handler-failure',...value})});
  if(input.gui)commandGui=loadGuiAssets(input.gui.directory,business.identity,origin);
  if(input.automation_peer?.publication_gui)configurePublicationGui=directory=>{commandGui=loadGuiAssets(directory,business.identity,origin);};
  if(input.gui||configurePublicationGui){
@@ -1163,6 +1163,7 @@ try{
     }
     if(input.mode==='supervisor_create_module_control'){
       const permissions=['control.read','control.acquire','control.release','control.transfer','control.accept','control.emergency'];
+      if(input.gui?.transfer)permissions.push('device.read');
       const before=manager.sessions.localPermissions(manager.auth);manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...before.permissions,...permissions]});
       const token=manager.token([...permissions,'request.create']),device=intent.object_scope.device_ids[0];
       const {contractSelection:selection}=await import('../../dist/sdk/index.mjs');
