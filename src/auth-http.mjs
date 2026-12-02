@@ -4,8 +4,8 @@ import {createHttpAdapter,WireError} from './sdk/http.mjs';
 import {profile} from './sdk/runtime/panel-wire/decoder.mjs';
 import {contractSelection as selection} from './sdk/index.mjs';
 import {canonical} from './auth-clock-value.mjs';
-import {pairingFields} from './peer-pairing-value.mjs';
-import {localPairingLimit, localPairingOperations, localPairingPath, loopbackHost} from './local-pairing-admin.mjs';
+import {pairingFields, pairingUuid} from './peer-pairing-value.mjs';
+import {localAccountPath, localAccountOperations, localPairingLimit, localPairingOperations, localPairingPath, loopbackHost} from './local-pairing-admin.mjs';
 import {localExtensionOperations,localExtensionPath} from './local-extension-management.mjs';
 
 const routes = new Map([
@@ -132,7 +132,7 @@ function subscriptionFailure(error) {
 }
 
 // origin与sessions只能由可信本地启动装配。代理身份头不能开启认证入口。
-export function createAuthenticationHttp({serviceId, databaseInstanceId, serviceBootId, sessions = null, origin = null, onFailure = null, localPairing = null, localExtension = null}) {
+export function createAuthenticationHttp({serviceId, databaseInstanceId, serviceBootId, sessions = null, origin = null, onFailure = null, localPairing = null, localExtension = null, localAccounts = false}) {
   const adapter = createHttpAdapter(selection);
   let site = null;
   if (origin !== null) {
@@ -314,9 +314,10 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
       else empty(res, status === 408 ? 408 : status === 400 ? 400 : 503);
     } finally { pending--; }
   }
-  async function serveLocalManagement(req, res, extension) {
-    const prefix=extension?'local_extension':'local_pairing';
-    const operations=extension?localExtensionOperations:localPairingOperations;
+  async function serveLocalManagement(req, res, route) {
+    const account = route === localAccountPath, extension = route === localExtensionPath;
+    const prefix=account?'local_account':extension?'local_extension':'local_pairing';
+    const operations=account?localAccountOperations:extension?localExtensionOperations:localPairingOperations;
     const manage=extension?localExtension:localPairing;
     const respond = (status, value) => {
       if (res.destroyed || res.headersSent) return;
@@ -351,10 +352,22 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
         pairingFields(body, 'operation,request');
         if (!operations.includes(body.operation) || bytes.length !== length || canonical(body) !== text) throw new Error();
       } catch { respond(400, {error: prefix+'_input'}); return; }
-      respond(200, await manage(auth, body.operation, body.request));
+      if (account && body.operation === 'read-permissions') {
+        pairingFields(body.request, 'principal_id');
+        pairingUuid(body.request.principal_id);
+        respond(200, sessions.managedLocalPermissions(auth, body.request.principal_id));
+      } else if (account && body.operation === 'replace-permissions') {
+        respond(200, sessions.replaceLocalPermissions(auth, body.request));
+      } else respond(200, await manage(auth, body.operation, body.request));
     } catch (error) {
       if (error === 400 || error === 408 || error === 413) respond(error, {error: prefix+'_input'});
       else if (['session_invalid','session_expired'].includes(error.code)) respond(401, {error: prefix+'_session'});
+      else if (account && error.code === 'peer_pairing_input') respond(422, {error:'local_authorization_request'});
+      else if (account && /^local_authorization_[a-z_]{1,50}$/.test(error.code)) {
+        const status = error.code === 'local_authorization_management_denied' ? 403 : error.code === 'local_authorization_request' ? 422 :
+          error.code === 'local_authorization_unavailable' ? 404 : error.code === 'local_authorization_invalid' ? 503 : 409;
+        respond(status, {error:error.code});
+      }
       else if(extension&&/^(?:extension|worker_launch|worker_authorization)_[a-z_]{1,65}$/.test(error.code)){
         const status=/^extension_management_(?:denied|recent_required)$/.test(error.code)?403:
           error.code==='extension_management_not_found'?404:/_input$/.test(error.code)?422:
@@ -376,11 +389,14 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
     } finally { pending--; }
   }
   return Object.freeze({handle(req, res) {
+    if (req.url === localAccountPath && localAccounts && sessions) {
+      void serveLocalManagement(req, res, localAccountPath).catch(() => empty(res, 503)); return true;
+    }
     if (req.url === localPairingPath && localPairing !== null) {
-      void serveLocalManagement(req, res, false).catch(() => empty(res, 503)); return true;
+      void serveLocalManagement(req, res, localPairingPath).catch(() => empty(res, 503)); return true;
     }
     if (req.url === localExtensionPath && localExtension !== null) {
-      void serveLocalManagement(req, res, true).catch(() => empty(res, 503)); return true;
+      void serveLocalManagement(req, res, localExtensionPath).catch(() => empty(res, 503)); return true;
     }
     const pathname = req.url?.split('?')[0];
     const method = routes.get(pathname) ?? (subscriptionItem.test(pathname)?'GET, DELETE':subscriptionReadPath.test(pathname)||/^\/api\/v1\/commands\/[^/]+(?:\/evidence(?:\/[^/]+\/revisions\/[^/]+)?)?$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/(?:control|capabilities|scene-catalog)$/.test(pathname)||/^\/api\/v1\/control-operations\/[^/]+$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+$/.test(pathname)?'GET':

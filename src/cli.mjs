@@ -15,7 +15,7 @@ import {readLinuxClockEvidenceProfile} from './linux-clock-evidence.mjs';
 import {connectCoreSupervisor, SupervisorError} from './supervisor-control.mjs';
 import {openTrustedControllerClock, readTrustedPairingProfile, readTrustedStandaloneProfile} from './trusted-pairing-profile.mjs';
 import {readProtectedIngressProfile} from './protected-ingress-profile.mjs';
-import {LocalPairingError, runLocalPairingAdmin,runLocalExtensionAdmin} from './local-pairing-admin.mjs';
+import {LocalPairingError, runLocalAccountAdmin, runLocalPairingAdmin,runLocalExtensionAdmin} from './local-pairing-admin.mjs';
 import {discoverObsScenes,inspectObsCut,ObsDiscoveryError} from './obs-discovery.mjs';
 import {initializeLinuxSecretStore,initializeWindowsSecretStore,openLinuxSecretStore,openWindowsSecretStore} from './secret-store.mjs';
 import {windowsSecretDirectory} from './windows-secret-files.mjs';
@@ -29,7 +29,7 @@ try {
   const [command, ...args] = process.argv.slice(2);
   const obsInspector=command==='inspect-obs'?discoverObsScenes:command==='inspect-obs-cut'?inspectObsCut:null;
   const secretCommands = ['init-obs-secret-store', 'seal-obs-resource-credential', 'observe-obs-resource'];
-  const localAdmin=command==='pairing-admin'?runLocalPairingAdmin:command==='extension-admin'?runLocalExtensionAdmin:null;
+  const localAdmin=command==='account-admin'?runLocalAccountAdmin:command==='pairing-admin'?runLocalPairingAdmin:command==='extension-admin'?runLocalExtensionAdmin:null;
   const allowed = secretCommands.includes(command) ? ['--data-dir','--secret-dir',...(command==='init-obs-secret-store'?['--new-key-dir']:[])] :
     command === 'start-protected-ingress' ? ['--data-dir','--ingress-profile'] :
     composeCore ? ['--data-dir','--ingress-profile','--bootstrap-policy','--clock-evidence-profile','--pairing-profile','--worker-control','--worker-channel-dir','--installation-source','--reference-provider','--reference-capture'] :

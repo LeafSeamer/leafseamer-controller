@@ -337,6 +337,18 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
         return {session: view(found.session), authorization: authorization(found.session)};
       }));
     },
+    managedLocalPermissions(input, principalId) {
+      if (!authority?.current) fail('local_authorization_unavailable');
+      return deliver(writer(() => {
+        const now = time(), found = authenticated(input, now);
+        if (found.denied) return found;
+        const actor = authorization(found.session);
+        if (!actor.permissions.includes('auth.manage') || now.upper >= BigInt(found.session.recent_before_ns))
+          fail('local_authorization_management_denied');
+        const {principal_id, revision, state, permissions} = authority.current(principalId);
+        return {principal_id, revision, state, permissions};
+      }));
+    },
     replaceLocalPermissions(input, request) {
       if (!authority?.replace) fail('local_authorization_unavailable');
       const result = writer(() => {

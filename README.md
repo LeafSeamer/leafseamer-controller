@@ -77,6 +77,13 @@ SQLite 固定引擎为 3.53.4，并核对 source id；启用外键、WAL、FULL 
 
 健康接口支持 HEAD，禁止缓存；不暴露数据库路径、版本或凭据。启动时的 JSON 输出包含本次 boot 身份与监听端口，`ready` 为 false。未知路由不进入业务处理，带正文请求不读入无界缓冲；当前没有命令发送、自动重放或自动布防路径。
 
+### 本机人员权限管理
+
+在独立 Controller 或已启用管理入口的配对 Controller 主机上运行 `leafseamer-controller account-admin --origin <本机 HTTPS 源> --ca-file <受信 CA 绝对路径>`。Compose 使用专用本机管理监听地址。通过私有标准输入管道传入 JSON，对象包含管理员的 `login`、`password`、`operation` 和 `request`。命令核对服务器证书，每次登录后只执行指定操作，结果由标准输出管道返回。
+
+- `read-permissions` 的请求为 `{"principal_id":"<人员 UUID>"}`，返回目标人员的权限列表、状态和修订。
+- `replace-permissions` 接受 `request_id`、`principal_id`、`expected_revision` 与完整 `permissions` 数组。管理员须持有当前 `auth.manage` 且近期已认证。并发修改使旧修订失效。响应中断后先读取当前修订和权限；收权沿用各服务的撤销确认流程。
+
 ### 核心bootstrap与启动绑定
 
 可信本机装配可向 `startProcessHost` 提供 `bootstrapPolicy`，普通 `supervise` 不接受批准正文、环境开关或HTTP授权。政策精确包含 `format: leafseamer-core-bootstrap-policy/1`、service_id、database_instance_id、artifact_manifest_ref（manifest_id／revision／digest）、platform_profile_ref（profile_id／revision）、policy_revision、bootstrap_timeout_ms（1—60000整数）及clock_backend_revision。引用由装配者选定；结构合法和挑战成功不构成profile的生产批准。当前仅有集成测试的合成profile，生产可信安装提供者尚未接入。
