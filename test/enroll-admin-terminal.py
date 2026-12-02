@@ -51,30 +51,44 @@ def terminal(command, login, password):
     return os.waitstatus_to_exitcode(status), transcript.decode()
 
 
+def client_command(package, node, directory):
+    return [str(Path(package) / "tools/enroll_admin.py"), "--node", node,
+            "--data-dir", directory, "--mode", "suite_issuer"]
+
+
+def enroll_and_verify(package, node, directory, login, password):
+    command = client_command(package, node, directory)
+    status, output = terminal(command, login, password)
+    assert status == 0, "登记失败"
+    receipt = json.loads(output.splitlines()[-1])
+    cli = [node, "--disallow-code-generation-from-strings", str(Path(package) / "dist/cli.mjs")]
+    stored = json.loads(subprocess.check_output(cli + ["identity-status", "--data-dir", directory]))
+    assert stored["initialized"] and stored["mode"] == "suite_issuer"
+    assert set(receipt) == {"issuer_id", "issuer_epoch", "transaction_id", "principal_id"}
+    assert all(stored[k] == v for k, v in receipt.items())
+    return receipt, stored
+
+
 def main(package, node):
     cli = [node, "--disallow-code-generation-from-strings", str(Path(package) / "dist/cli.mjs")]
     with tempfile.TemporaryDirectory() as directory:
         db = ["--data-dir", directory]
         for args in [["init-storage", *db], ["migrate-storage", *db, "--to-revision", "2"]]:
             subprocess.run(cli + args, check=True, capture_output=True)
-        command = [str(Path(package) / "tools/enroll_admin.py"), "--node", node,
-                   *db, "--mode", "suite_issuer"]
+        command = client_command(package, node, directory)
         redirected = subprocess.run([sys.executable, "-I", *command], input=b"", capture_output=True)
         assert redirected.returncode and "交互终端" in redirected.stderr.decode()
-        password = secrets.token_urlsafe(32)
-        status, output = terminal(command, "安装管理员", password)
-        assert status == 0, "登记失败"
-        receipt = json.loads(output[output.index("{"):])
-        def identity_status():
-            return json.loads(subprocess.check_output(cli + ["identity-status", *db]))
-        stored = identity_status()
-        assert stored["initialized"] and stored["mode"] == "suite_issuer"
-        assert set(receipt) == {"issuer_id", "issuer_epoch", "transaction_id", "principal_id"}
-        assert all(stored[k] == v for k, v in receipt.items())
+        _, original = enroll_and_verify(package, node, directory, "安装管理员", secrets.token_urlsafe(32))
         status, output = terminal(command, "再次登记", secrets.token_urlsafe(32))
-        assert status and "已经登记" in output and identity_status() == stored
+        stored = json.loads(subprocess.check_output(cli + ["identity-status", *db]))
+        assert status and "已经登记" in output and stored == original
         print("终端登记、回执读回、重复登记、密码隐藏和重定向检查通过")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["--existing-database"]:
+        credentials = json.load(sys.stdin)
+        receipt, _ = enroll_and_verify(*sys.argv[2:], **credentials)
+        print(json.dumps(receipt))
+    else:
+        main(*sys.argv[1:])
