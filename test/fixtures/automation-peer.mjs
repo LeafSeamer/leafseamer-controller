@@ -17,6 +17,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
  const subscriptions=subscriptionEndpoint?{...subscriptionEndpoint,sweep:trace('sweep',()=>subscriptionEndpoint.sweep()),handle:trace('handle',async args=>{const reply=await subscriptionEndpoint.handle(args);return {...reply,beforeSend:trace('beforeSend',()=>reply.beforeSend())};}),channel:{...subscriptionEndpoint.channel,open(...args){const app=subscriptionEndpoint.channel.open(...args);return Object.fromEntries(Object.entries(app).map(([name,fn])=>[name,trace('channel.'+name,fn)]));}}}:null;
  const endorsements=manager.sessions.runApprovalEndorsements,policies=manager.sessions.runEndorsementPolicies,preparations=manager.sessions.runPreparations;
  const commands=preparations?.automationCommands;
+ let lostReplySocket=null;
  let armedEventRequested=false,triggerPlanGrant=null,targetOpening=null;
  async function prepareEligibility(binding,socket,request,options){
   if(options?.recovery)return preparations.prepareEligibility(binding,socket,request,options);
@@ -45,6 +46,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   runPreparations:preparations?{prepare:trace('prepareRun',preparations.prepare),lookup:trace('lookupRunPreparation',preparations.lookup),
    prepareEligibility:trace('prepareRunEligibility',prepareEligibility)}:null,
   automationCommands:commands&&(publishArmedEvent||config.scheduled_admission)?{...commands,submit:trace('submitAutomationCommand',async(binding,socket,request)=>{
+   if(config.drop_submission_reply)report({event:'automation-submit-request',step_id:request.action.step_id});
    if(config.recovery_execute&&request.action.execution_ref.revision==='2')targetOpening??=openArmTarget();
    if(!targetOpening)throw Error('automation_target_opening_missing');
    await targetOpening;
@@ -61,8 +63,18 @@ export async function automationPeer({business,manager,config,device,refresh,rep
      {event:'automation-target-failed',reference,code:'execution_settlement_ineligible'}),
      error=>report({event:'automation-target-failed',reference,code:error.code,cause:error.cause?.code,close_reason:readExecutionState?.()?.close_reason}));
    }
+   if(config.drop_submission_reply&&response.created&&reference){
+    lostReplySocket=socket;
+    socket.destroy();
+    report({event:'automation-submit-reply-dropped',reference});
+   }
    return response;
-  })}:commands??null,
+  }),lookup(binding,socket,request){
+   const result=commands.lookup(binding,socket,request);
+   if(lostReplySocket&&socket!==lostReplySocket&&result.state==='found'&&result.adjudication.command_ref)
+    report({event:'automation-submit-found',reference:result.adjudication.command_ref});
+   return result;
+  }}:commands??null,
   runApprovalProtection:endorsements?.receiveProtection?trace('runApprovalProtection',endorsements.receiveProtection):null,
   introspection:createIntrospectionEndpoint({sessions:manager.sessions,serviceId:identity.service_id,serviceBootId:business.serviceBootId})});
  policies?.bindProposalReader(transport.readRunApprovalProposal);
