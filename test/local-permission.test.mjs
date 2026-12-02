@@ -109,6 +109,9 @@ test('管理核近期认证与合法目录，不接受角色或远端权限自�
     // 合成时间偏移仅检查管理近期边界，不表示实际平台持续采样资格。
     app.state.offset = 300000000000n;
     assert.throws(() => app.sessions.replaceLocalPermissions(app.credentials, app.change([...localIdentityPermissions])), e => e.code === 'local_authorization_management_denied');
+    for (const name of ['test-account', '']) {
+      assert.throws(() => app.sessions.lookupLocalAccount(app.credentials, name), e => e.code === 'local_authorization_management_denied');
+    }
     assert.equal(app.sessions.localPermissions(app.credentials).revision, '1');
   } finally { app.close(); }
 });

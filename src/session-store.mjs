@@ -123,6 +123,16 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     if (value.state !== 'active' || value.issuer_id !== session.issuer_id || value.issuer_epoch !== session.issuer_epoch) fail('local_authorization_denied');
     return value;
   }
+  function managedAccountRead(input, read) {
+    return deliver(writer(() => {
+      const now = time(), found = authenticated(input, now);
+      if (found.denied) return found;
+      const actor = authorization(found.session);
+      if (!actor.permissions.includes('auth.manage') || now.upper >= BigInt(found.session.recent_before_ns))
+        fail('local_authorization_management_denied');
+      return read();
+    }));
+  }
   const remote=Number(contextBinding?.service.schema_revision)>=60&&authority?.current?remotePermissionStore({db,service:contextBinding.service,writer,time,authenticated,authority,
     pairing:reference=>peerPairings.requireActivatedInTransaction(reference)}):null;
   const tokenAuthority=remote?{resolve:binding=>binding.audience===serviceId?authority.resolve(binding):remote.resolve(binding)}:authority;
@@ -338,16 +348,19 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
       }));
     },
     managedLocalPermissions(input, principalId) {
-      if (!authority?.current) fail('local_authorization_unavailable');
-      return deliver(writer(() => {
-        const now = time(), found = authenticated(input, now);
-        if (found.denied) return found;
-        const actor = authorization(found.session);
-        if (!actor.permissions.includes('auth.manage') || now.upper >= BigInt(found.session.recent_before_ns))
-          fail('local_authorization_management_denied');
+      return managedAccountRead(input, () => {
         const {principal_id, revision, state, permissions} = authority.current(principalId);
         return {principal_id, revision, state, permissions};
-      }));
+      });
+    },
+    lookupLocalAccount(input, login) {
+      return managedAccountRead(input, () => {
+        validateLogin(login);
+        const account = principal(login);
+        if (!account) fail('local_authorization_unavailable');
+        const {login: name, principal_id, issuer_id, issuer_epoch} = account;
+        return {login: name, principal_id, issuer_id, issuer_epoch};
+      });
     },
     replaceLocalPermissions(input, request) {
       if (!authority?.replace) fail('local_authorization_unavailable');

@@ -352,7 +352,10 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
         pairingFields(body, 'operation,request');
         if (!operations.includes(body.operation) || bytes.length !== length || canonical(body) !== text) throw new Error();
       } catch { respond(400, {error: prefix+'_input'}); return; }
-      if (account && body.operation === 'read-permissions') {
+      if (account && body.operation === 'lookup-account') {
+        pairingFields(body.request, 'login');
+        respond(200, sessions.lookupLocalAccount(auth, body.request.login));
+      } else if (account && body.operation === 'read-permissions') {
         pairingFields(body.request, 'principal_id');
         pairingUuid(body.request.principal_id);
         respond(200, sessions.managedLocalPermissions(auth, body.request.principal_id));
@@ -362,7 +365,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
     } catch (error) {
       if (error === 400 || error === 408 || error === 413) respond(error, {error: prefix+'_input'});
       else if (['session_invalid','session_expired'].includes(error.code)) respond(401, {error: prefix+'_session'});
-      else if (account && error.code === 'peer_pairing_input') respond(422, {error:'local_authorization_request'});
+      else if (account && ['peer_pairing_input','login_input'].includes(error.code)) respond(422, {error:'local_authorization_request'});
       else if (account && /^local_authorization_[a-z_]{1,50}$/.test(error.code)) {
         const status = error.code === 'local_authorization_management_denied' ? 403 : error.code === 'local_authorization_request' ? 422 :
           error.code === 'local_authorization_unavailable' ? 404 : error.code === 'local_authorization_invalid' ? 503 : 409;

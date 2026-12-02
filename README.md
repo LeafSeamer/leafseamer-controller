@@ -81,6 +81,7 @@ SQLite 固定引擎为 3.53.4，并核对 source id；启用外键、WAL、FULL 
 
 在独立 Controller 或已启用管理入口的配对 Controller 主机上运行 `leafseamer-controller account-admin --origin <本机 HTTPS 源> --ca-file <受信 CA 绝对路径>`。Compose 使用专用本机管理监听地址。通过私有标准输入管道传入 JSON，对象包含管理员的 `login`、`password`、`operation` 和 `request`。命令核对服务器证书，每次登录后只执行指定操作，结果由标准输出管道返回。
 
+- `lookup-account` 的请求为 `{"login":"<准确登录名>"}`。具有当前 `auth.manage` 权限且近期已认证的管理员可以查回人员 UUID、签发方和签发代，用于核对身份并办理授权。匹配保留大小写和空格。
 - `read-permissions` 的请求为 `{"principal_id":"<人员 UUID>"}`，返回目标人员的权限列表、状态和修订。
 - `replace-permissions` 接受 `request_id`、`principal_id`、`expected_revision` 与完整 `permissions` 数组。管理员须持有当前 `auth.manage` 且近期已认证。并发修改使旧修订失效。响应中断后先读取当前修订和权限；收权沿用各服务的撤销确认流程。
 

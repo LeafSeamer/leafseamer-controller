@@ -49,6 +49,17 @@ test('回环 HTTPS 管理命令读取权限并按修订授予，过期修订拒�
       return {code, stdout:Buffer.concat(stdout).toString(),stderr:Buffer.concat(stderr).toString()};
     }
     const who={principal_id:admin.principal_id};
+    const lookup=await cli('lookup-account',{login:login.login});
+    assert.equal(lookup.code,0,lookup.stderr);
+    assert.deepEqual(JSON.parse(lookup.stdout),{login:login.login,principal_id:admin.principal_id,
+      issuer_id:admin.issuer_id,issuer_epoch:admin.issuer_epoch});
+    for(const other of [login.login.toUpperCase(),login.login+' ']){
+      const miss=await cli('lookup-account',{login:other});
+      assert.notEqual(miss.code,0);assert.match(miss.stderr,/local_authorization_unavailable/);
+      assert.equal(miss.stdout,'');
+    }
+    const invalidName=await cli('lookup-account',{login:''});
+    assert.notEqual(invalidName.code,0);assert.match(invalidName.stderr,/local_authorization_request/);
     const before=await cli('read-permissions',who);
     assert.equal(before.code,0,before.stderr);
     const grant=JSON.parse(before.stdout);
