@@ -222,9 +222,9 @@ try{
         event:await waitForEvent(store,device,2,23)};
       if(input.paired.postArmWrite){
         await waitForFile(input.paired.postArmWrite,runtime.assertLive,45000);
-        let targetReady;
+        let targetReady=null;
         const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:29,successor:true,
-          openTarget:async openSource=>{targetReady=await openTarget(openSource);}});
+          ...(input.paired.keepTargetClosed!==true&&{openTarget:async openSource=>{targetReady=await openTarget(openSource);}})});
         simulatorEvent.postArm={targetReady,command,event:await waitForEvent(store,device,3,29)};
       }
       await waitForFile(finish,runtime.assertLive,scheduled?45000:input.paired.armCompletion?18000:12000);
