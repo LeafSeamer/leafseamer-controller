@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import {IdentityError, validateLogin, hashPassword, verifyPassword, createOpaqueSecret, verifyOpaqueSecret} from './identity-crypto.mjs';
+import {IdentityError, validateLogin, hashPassword, passwordProfile, verifyPassword, createOpaqueSecret, verifyOpaqueSecret} from './identity-crypto.mjs';
 import {clockInteger} from './native-clock.mjs';
 import {seal, ref, canonical, same} from './auth-clock-value.mjs';
 import {accessTokenService} from './access-token-store.mjs';
@@ -123,14 +123,14 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     if (value.state !== 'active' || value.issuer_id !== session.issuer_id || value.issuer_epoch !== session.issuer_epoch) fail('local_authorization_denied');
     return value;
   }
-  function managedAccountRead(input, read) {
+  function withAccountManager(input, operation) {
     return deliver(writer(() => {
       const now = time(), found = authenticated(input, now);
       if (found.denied) return found;
       const actor = authorization(found.session);
       if (!actor.permissions.includes('auth.manage') || now.upper >= BigInt(found.session.recent_before_ns))
         fail('local_authorization_management_denied');
-      return read();
+      return operation(found);
     }));
   }
   const remote=Number(contextBinding?.service.schema_revision)>=60&&authority?.current?remotePermissionStore({db,service:contextBinding.service,writer,time,authenticated,authority,
@@ -348,18 +348,43 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
       }));
     },
     managedLocalPermissions(input, principalId) {
-      return managedAccountRead(input, () => {
+      return withAccountManager(input, () => {
         const {principal_id, revision, state, permissions} = authority.current(principalId);
         return {principal_id, revision, state, permissions};
       });
     },
     lookupLocalAccount(input, login) {
-      return managedAccountRead(input, () => {
+      return withAccountManager(input, () => {
         validateLogin(login);
         const account = principal(login);
         if (!account) fail('local_authorization_unavailable');
         const {login: name, principal_id, issuer_id, issuer_epoch} = account;
         return {login: name, principal_id, issuer_id, issuer_epoch};
+      });
+    },
+    async createLocalAccount(input, {login, password}) {
+      input = Object.freeze({...input});
+      function available() {
+        if (!(Number(contextBinding?.service.schema_revision) >= 117)) fail('local_authorization_unavailable');
+        validateLogin(login);
+        if (principal(login)) fail('local_authorization_conflict');
+        return true;
+      }
+      withAccountManager(input, available);
+      const phc = await hashPassword(password);
+      return withAccountManager(input, ({session, credential}) => {
+        available();
+        const {issuer_id, issuer_epoch} = session;
+        const principal_id = crypto.randomUUID(), enrollment_id = crypto.randomUUID();
+        const who = {login, principal_id, issuer_id, issuer_epoch};
+        db.prepare("INSERT INTO subject VALUES (?, ?, ?, ?, 'human')").run(crypto.randomUUID(), issuer_id, issuer_epoch, principal_id);
+        db.prepare(`INSERT INTO local_principal (principal_id,login,password_phc,password_profile,state,revision,enrollment_id)
+          VALUES (?, ?, ?, ?, 'active', '1', ?)`).run(principal_id, login, phc, passwordProfile, enrollment_id);
+        db.prepare(`INSERT INTO local_account_enrollment (enrollment_id,principal_id,issuer_id,issuer_epoch,actor_session_id,actor_credential_id)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(enrollment_id, principal_id, issuer_id, issuer_epoch, session.session_id, credential.credential_id);
+        authority.initializeAccount(who, enrollment_id);
+        if (time().upper >= BigInt(session.recent_before_ns)) fail('local_authorization_management_denied');
+        return who;
       });
     },
     replaceLocalPermissions(input, request) {

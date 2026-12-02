@@ -10,7 +10,7 @@ import {localRunEndorsementOperations} from './local-pairing-management.mjs';
 
 export const localPairingPath = '/auth/local-pairing/v1';
 export const localAccountPath = '/auth/local-accounts/v1';
-export const localAccountOperations = Object.freeze(['lookup-account', 'read-permissions', 'replace-permissions']);
+export const localAccountOperations = Object.freeze(['create-account', 'lookup-account', 'read-permissions', 'replace-permissions']);
 export const localPairingLimit = 32768;
 export const localPairingOperations = Object.freeze(['stage', 'export', 'inspect', 'prove', 'activate', 'read-audience', 'grant-audience',
   ...localEventOperations,...localRunEndorsementOperations]);

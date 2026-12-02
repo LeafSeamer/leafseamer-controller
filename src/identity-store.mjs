@@ -45,7 +45,7 @@ export function identityStore(db, serviceBootId, permissionService = null) {
         ensureCurrent(input);
         db.prepare('INSERT INTO identity_issuer VALUES (?, ?, ?)').run(issuerId, epoch, txId);
         db.prepare("INSERT INTO subject VALUES (?, ?, ?, ?, 'human')").run(crypto.randomUUID(), issuerId, epoch, principalId);
-        db.prepare("INSERT INTO local_principal VALUES (?, ?, ?, ?, 'active', '1', ?)").run(principalId, input.login, phc, passwordProfile, txId);
+        db.prepare("INSERT INTO local_principal (principal_id,login,password_phc,password_profile,state,revision,initialization_tx_id) VALUES (?, ?, ?, ?, 'active', '1', ?)").run(principalId, input.login, phc, passwordProfile, txId);
         db.prepare("INSERT INTO local_authorization VALUES (?, 'administrator', '1', ?)").run(principalId, txId);
         db.prepare("UPDATE first_admin_challenge SET state = 'consumed', consumed_tx_id = ? WHERE token_id = ? AND state = 'pending'").run(txId, input.token_id);
         db.prepare('INSERT INTO identity_initialization VALUES (1, ?, ?, ?, ?, ?)').run(txId, input.token_id, principalId, issuerId, input.mode);

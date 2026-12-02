@@ -107,5 +107,12 @@ export function localPermissionStore(db, service) {
     }
     return operation;
   }
-  return Object.freeze({resolve, current, replace});
+  function initializeAccount({issuer_id,issuer_epoch,principal_id}, enrollment_id) {
+    transaction();
+    const grant = append(db, {format:'local-permission/1', id:crypto.randomUUID(), revision:'1',
+      issuer_id, issuer_epoch, principal_id, enrollment_id, service_id:service.service_id,
+      database_instance_id:service.database_instance_id, permissions:[], state:'active', operation_id:null});
+    db.prepare('INSERT INTO local_permission_head VALUES (?, ?, ?)').run(principal_id, revisionKey(1), grant.id);
+  }
+  return Object.freeze({resolve, current, replace, initializeAccount});
 }

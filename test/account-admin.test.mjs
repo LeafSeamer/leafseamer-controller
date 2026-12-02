@@ -14,11 +14,11 @@ import os from 'node:os';
 import test from 'node:test';
 import {initializeStorage, migrateStorage, openStorage} from '../dist/storage.mjs';
 
-test('回环 HTTPS 管理命令读取权限并按修订授予，过期修订拒绝', async t => {
+test('回环 HTTPS 创建独立人员账号、显式授予权限并拒绝覆盖凭据', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leafseamer-account-admin-'));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
   initializeStorage(dir);
-  await migrateStorage(dir,116);
+  await migrateStorage(dir,117);
   const storage = openStorage(dir);
   const login = {login:'test-manager', password:'synthetic-manager-password-for-enrollment'};
   const {token_id, secret} = storage.enrollment.begin();
@@ -39,12 +39,16 @@ test('回环 HTTPS 管理命令读取权限并按修订授予，过期修订拒�
     const origin = 'https://127.0.0.1:'+server.address().port;
     adapter = createAuthenticationHttp({serviceId:storage.identity.service_id,databaseInstanceId:storage.identity.database_instance_id,
       serviceBootId:storage.serviceBootId,sessions:storage.sessions(clock),origin,localAccounts:true});
-    async function cli(operation,request) {
-      const child = spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.mjs',import.meta.url)),
-        'account-admin','--origin',origin,'--ca-file',caFile],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    async function cli(operation,request,actor=login) {
+      const command=[process.execPath,fileURLToPath(new URL('../dist/cli.mjs',import.meta.url)),
+        'account-admin','--origin',origin,'--ca-file',caFile];
+      // Linux 的 Node 子进程默认使用 socketpair。用匿名管道传递管理输入和回执。
+      const [program,...args]=process.platform==='linux'
+        ? ['/bin/bash','-o','pipefail','-c','cat | "$@" | cat','account-admin-test',...command] : command;
+      const child = spawn(program,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
       const stdout=[],stderr=[];
       child.stdout.on('data',chunk=>stdout.push(chunk));child.stderr.on('data',chunk=>stderr.push(chunk));
-      child.stdin.end(JSON.stringify({...login,operation,request}));
+      child.stdin.end(JSON.stringify({...actor,operation,request}));
       const [code] = await once(child,'close');
       return {code, stdout:Buffer.concat(stdout).toString(),stderr:Buffer.concat(stderr).toString()};
     }
@@ -60,6 +64,43 @@ test('回环 HTTPS 管理命令读取权限并按修订授予，过期修订拒�
     }
     const invalidName=await cli('lookup-account',{login:''});
     assert.notEqual(invalidName.code,0);assert.match(invalidName.stderr,/local_authorization_request/);
+    const recipient={login:'second-operator',password:'synthetic-recipient-password'};
+    const created=await cli('create-account',recipient);
+    assert.equal(created.code,0,created.stderr);
+    const person=JSON.parse(created.stdout);
+    assert.deepEqual(Object.keys(person).sort(),['issuer_epoch','issuer_id','login','principal_id']);
+    assert.equal(person.login,recipient.login);
+    assert.equal(person.issuer_id,admin.issuer_id);
+    assert.equal(person.issuer_epoch,admin.issuer_epoch);
+    assert.notEqual(person.principal_id,admin.principal_id);
+    const recipientId={principal_id:person.principal_id};
+    const empty=await cli('read-permissions',recipientId);
+    assert.equal(empty.code,0,empty.stderr);
+    assert.deepEqual(JSON.parse(empty.stdout),{...recipientId,state:'active',revision:'1',permissions:[]});
+    const overwritten={...recipient,password:'synthetic-replacement-password'};
+    const duplicate=await cli('create-account',overwritten);
+    assert.notEqual(duplicate.code,0);assert.match(duplicate.stderr,/local_authorization_conflict/);
+    const wrong=await cli('read-permissions',who,overwritten);
+    assert.notEqual(wrong.code,0);assert.match(wrong.stderr,/local_account_login/);
+    const denied=await cli('create-account',{login:'third',password:recipient.password},recipient);
+    assert.notEqual(denied.code,0);assert.match(denied.stderr,/local_authorization_management_denied/);
+    const sessions=storage.sessions(clock);
+    const {credential_id,secret:sessionSecret,csrf}=await sessions.login(login);
+    const credentials={credential_id,secret:sessionSecret,csrf};
+    const interrupted=sessions.createLocalAccount(credentials,{login:'interrupted',password:recipient.password});
+    sessions.logout(credentials);
+    await assert.rejects(interrupted,{code:'session_invalid'});
+    assert.match((await cli('lookup-account',{login:'interrupted'})).stderr,/local_authorization_unavailable/);
+    const employee=await sessions.login(recipient);
+    assert.equal(employee.session.principal_id,person.principal_id);
+    const recipientCredentials={credential_id:employee.credential_id,secret:employee.secret,csrf:employee.csrf};
+    const acceptanceToken=()=>sessions.issueToken(recipientCredentials,{request_id:randomUUID(),
+      audience:storage.identity.service_id,requested_scopes:['control.accept']});
+    assert.throws(acceptanceToken,{code:'local_authorization_denied'});
+    const approved=await cli('replace-permissions',{...recipientId,request_id:randomUUID(),expected_revision:'1',permissions:['control.accept']});
+    assert.equal(approved.code,0,approved.stderr);
+    assert.deepEqual(JSON.parse((await cli('read-permissions',recipientId)).stdout).permissions,['control.accept']);
+    assert.ok(acceptanceToken().token.token_id);
     const before=await cli('read-permissions',who);
     assert.equal(before.code,0,before.stderr);
     const grant=JSON.parse(before.stdout);
