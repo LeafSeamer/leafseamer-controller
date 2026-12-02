@@ -218,6 +218,11 @@ try{
       await waitForFile(proceed,runtime.assertLive,input.paired.runApproval?45000:30000);
       simulatorEvent.incremental={command:await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:23,successor:true}),
         event:await waitForEvent(store,device,2,23)};
+      if(input.paired.postArmWrite){
+        await waitForFile(input.paired.postArmWrite,runtime.assertLive,45000);
+        simulatorEvent.postArm={command:await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:29,successor:true}),
+          event:await waitForEvent(store,device,3,29)};
+      }
       await waitForFile(finish,runtime.assertLive,scheduled?45000:input.paired.armCompletion?18000:12000);
     }
     assert.deepEqual(await pairingAdmin('revoke-event-scope',{scope_ref:scope.scope_ref}),{scope_ref:scope.scope_ref,state:'revoked'});
