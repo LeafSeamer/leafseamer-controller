@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cacheVerifiedDocument} from '../dist/verified-document-cache.mjs';
+import {hash} from 'node:crypto';
+import {cacheVerifiedDocument,readVerifiedJson} from '../dist/verified-document-cache.mjs';
+
+test('命令原件复核摘要和规范原文，命中后仍独立解析当前行',()=>{
+ const need=(ok,code)=>{if(!ok)throw new Error(code);};
+ const digest=text=>'sha256:'+hash('sha256',text,'hex');
+ const text='{"a":{"value":1},"b":2}',changed=text.replace('1','3'),other='{"b":2,"a":{"value":1}}';
+ const first=readVerifiedJson(text,digest(text),need);
+ first.a.value=9;
+ assert.equal(readVerifiedJson(text,digest(text),need).a.value,1);
+ assert.throws(()=>readVerifiedJson(changed,digest(text),need),/integrity/);
+ assert.throws(()=>readVerifiedJson(text,digest(changed),need,'record_integrity'),/record_integrity/);
+ assert.throws(()=>readVerifiedJson(other,digest(other),need),/integrity/);
+ assert.equal(readVerifiedJson(changed,digest(changed),need).a.value,3);
+});
 
 test('原文及所有校验参数共同命中，返回值修改不能污染后续读取',()=>{
  let calls=0;

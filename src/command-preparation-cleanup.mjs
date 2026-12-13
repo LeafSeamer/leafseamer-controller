@@ -1,6 +1,7 @@
 import {supportsStorageRevision} from './storage-revision.mjs';
 import {sqliteRow} from './sqlite-rows.mjs';
 import crypto from 'node:crypto';
+import {readVerifiedJson} from './verified-document-cache.mjs';
 import {canonical,digest,same} from './auth-clock-value.mjs';
 import {DeviceExecutionError,executionWire} from './device-execution-channel.mjs';
 import {preparedFrame,insertFrame,executionTick} from './device-execution-handshake.mjs';
@@ -13,7 +14,7 @@ import {withExecutionReadView,memoExecutionRead} from './execution-read-view.mjs
 import {deviceExecutionVersion,assertDeviceExecutionFeatures} from './sdk/device-execution.mjs';
 const need=(ok,code)=>{if(!ok)throw new DeviceExecutionError('preparation_cleanup_'+code);};
 const ref=(id,value)=>({id,revision:'1',digest:digest(value)});
-const parse=(text,hash)=>{const value=JSON.parse(text);need(canonical(value)===text&&'sha256:'+crypto.createHash('sha256').update(text).digest('hex')===hash,'integrity');return value;};
+const parse=(text,hash)=>readVerifiedJson(text,hash,need);
 const written=result=>need(result.changes===1,'storage');
 const phases=['deny_request','deny_ack','release_request','release_ack'];
 const types={deny_request:'DENY_ENCODING',deny_ack:'DENY_ENCODING_ACK',release_request:'RELEASE_ENCODING',release_ack:'RELEASE_ENCODING_ACK'};

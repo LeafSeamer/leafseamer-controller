@@ -263,7 +263,7 @@ async function obsBrowserMarker(file){
  }
  return fs.readFileSync(file,'utf8');
 }
-async function openOrdinaryGate(device,automatic,token=commandToken,launchKey=key){
+async function prepareOrdinaryGate(device,automatic,token){
  await executionClient.initialFence(device);
  const evaluate=()=>{
   const challenge=manager.sessions.beginDeviceEvaluatorChallenge({request_id:crypto.randomUUID(),policy_ref:evaluator.policy_ref,device_id:device});
@@ -277,6 +277,12 @@ async function openOrdinaryGate(device,automatic,token=commandToken,launchKey=ke
   expected_state_ref:context.state_ref,expected_context_digest:context.context_digest});
  const selected=manager.sessions.consumeDeviceAuthorizationRecovery(token,recovery.receipt.id);
  const evidence=manager.sessions.selectDeviceAuthorizationEvidence({...inputs,request_id:crypto.randomUUID(),expected_state_ref:selected.ref,expected_evidence_ref:null});
+ return {device,automatic,token,inputs,evaluate,recovery,selected,evidence};
+}
+async function openOrdinaryGate(device,automatic,token=commandToken,launchKey=key){
+ return openPreparedGate(await prepareOrdinaryGate(device,automatic,token),launchKey);
+}
+async function openPreparedGate({device,automatic,token,inputs,evaluate,recovery,selected,evidence},launchKey){
  await business.workerLaunches.runtime.refreshCurrent(launchKey);
  await source.refreshCoreObservation();
  manager.real.refresh();
@@ -317,9 +323,16 @@ async function runOrdinaryGate(device,automatic){
  if(!rejection)throw Error('revoked_evaluator_kept_ready');
  report({event:'automatic-protected',control:protectedControl,rejection,state:executionClient.state});
 }
-async function openAutomationTarget(device){
+let preparedRecoveryTarget=null;
+async function prepareAutomationTarget(device){
  manager.real.refresh();const token=manager.token(['control.read','device.recover','device.command']);
- const value=await openOrdinaryGate(device,true,token);
+ return prepareOrdinaryGate(device,true,token);
+}
+async function openAutomationTarget(device){
+ const prepared=preparedRecoveryTarget??await prepareAutomationTarget(device);
+ if(prepared.device!==device)throw Error('automation_target_changed');
+ preparedRecoveryTarget=null;
+ const value=await openPreparedGate(prepared,key);
  const result={ready_ref:value.ready.ref,control:value.control};
  referenceWithdrawal?.arm();
  report({event:'automation-target-ready',...result,
@@ -364,6 +377,10 @@ if(input.automation_peer){
   refresh:()=>input.automation_peer.verify_armed_target_dispatch?source.assertCurrent():business.workerLaunches.runtime.refreshCurrent(key),report,
   readReferenceBundle:referencePublication?.readBundle,
   publishBufferedEvent:incremental?publishSecond:null,configurePublicationGui,
+  prepareRecoveryTarget:input.automation_peer.recovery_execute?async()=>{
+   if(preparedRecoveryTarget)throw Error('automation_target_already_prepared');
+   preparedRecoveryTarget=await prepareAutomationTarget(input.automation_peer.arm_target);
+  }:null,
   openArmTarget:input.automation_peer.arm_target?()=>openAutomationTarget(input.automation_peer.arm_target):null,
   readRecoveryTargetEffect:input.automation_peer.recovery_execute?async()=>
    (await moduleClient.captureBaseline(input.automation_peer.arm_target)).body.value:null,

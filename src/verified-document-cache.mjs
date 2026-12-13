@@ -1,3 +1,27 @@
+import {hash} from 'node:crypto';
+import canonicalize from 'canonicalize';
+
+// 命令账本中的规范 JSON 以原文和 SHA-256 同时匹配。每次从当前行解析独立对象，
+// 只复用规范化和摘要校验；引用关系、帧内容、终态、占用和当前资格仍由调用者逐次核对。
+const verified=new Map(),byteLimit=4*1024*1024;
+let occupied=0;
+export function readVerifiedJson(text,expected,need,code='integrity'){
+ const value=JSON.parse(text);
+ if(typeof text==='string'&&verified.get(expected)===text)return value;
+ const valid=typeof text==='string'&&canonicalize(value)===text&&'sha256:'+hash('sha256',text,'hex')===expected;
+ if(!valid){need(false,code);throw new Error(code);}
+ const size=2*(text.length+expected.length);
+ if(size<=byteLimit&&!verified.has(expected)){
+  while(verified.size>=512||occupied+size>byteLimit){
+   const oldest=verified.keys().next().value;
+   occupied-=2*(oldest.length+verified.get(oldest).length);
+   verified.delete(oldest);
+  }
+  verified.set(expected,text);occupied+=size;
+ }
+ return value;
+}
+
 // 仅用于纯JSON原件校验器。数据库关系、当前资格、撤销和时钟不得进入此缓存。
 // 键包含完整原文及全部验证参数；调用者可选择深层冻结的只读原件。
 function freeze(value){

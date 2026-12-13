@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {sqliteTuple} from './sqlite-rows.mjs';
 import {ClockError, clockInteger} from './native-clock.mjs';
 import {need, canonical, same, checked, ref, seal, context, acquisition, extrapolate} from './auth-clock-value.mjs';
 
@@ -11,12 +12,12 @@ export function authenticationClockStore(db, scope) {
     need(row[0].equals(body(value)), 'auth_clock_noncanonical'); return value;
   }
   function faultFor(domain) {
-    const value = decode(db.prepare('SELECT body FROM authentication_clock_fault WHERE service_boot_id = ? AND clock_domain_id = ?').raw().get(scope.service_boot_id, domain));
+    const value = decode(sqliteTuple(db,'SELECT body FROM authentication_clock_fault WHERE service_boot_id = ? AND clock_domain_id = ?',scope.service_boot_id, domain));
     if (value) need(value.service_boot_id === scope.service_boot_id && value.clock_domain_id === domain, 'auth_clock_columns');
     return value;
   }
   function current(domain) {
-    const row = db.prepare('SELECT a.body, a.id, a.digest, a.sequence FROM authentication_clock_head h JOIN authentication_clock_acquisition a ON a.id = h.acquisition_id WHERE h.service_boot_id = ? AND h.clock_domain_id = ?').raw().get(scope.service_boot_id, domain);
+    const row = sqliteTuple(db,'SELECT a.body, a.id, a.digest, a.sequence FROM authentication_clock_head h JOIN authentication_clock_acquisition a ON a.id = h.acquisition_id WHERE h.service_boot_id = ? AND h.clock_domain_id = ?',scope.service_boot_id, domain);
     const value = decode(row);
     if (value) need(value.service_id === scope.service_id && value.service_boot_id === scope.service_boot_id && value.clock_domain_id === domain &&
       value.id === row[1] && value.digest === row[2] && value.sequence.padStart(20, '0') === row[3], 'auth_clock_columns');
@@ -28,7 +29,7 @@ export function authenticationClockStore(db, scope) {
     db.prepare('INSERT INTO authentication_clock_evidence VALUES (?, ?, ?, ?, ?)').run(value.id, value.revision, value.digest, kind, bytes);
   }
   function originalEvidence(kind, wanted) {
-    const row = db.prepare('SELECT body, kind FROM authentication_clock_evidence WHERE id = ? AND revision = ? AND digest = ?').raw().get(wanted.id, wanted.revision, wanted.digest);
+    const row = sqliteTuple(db,'SELECT body, kind FROM authentication_clock_evidence WHERE id = ? AND revision = ? AND digest = ?',wanted.id, wanted.revision, wanted.digest);
     const original = decode(row);
     need(original && row[1] === kind && same(ref(original), wanted), 'auth_clock_evidence_missing');
     return original;

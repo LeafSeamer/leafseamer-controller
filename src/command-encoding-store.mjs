@@ -1,5 +1,5 @@
 import {sqliteRow} from './sqlite-rows.mjs';
-import {cacheVerifiedDocument} from './verified-document-cache.mjs';
+import {readVerifiedJson} from './verified-document-cache.mjs';
 import crypto from 'node:crypto';
 import {canonical,digest,same} from './auth-clock-value.mjs';
 import {DeviceExecutionError,executionWire} from './device-execution-channel.mjs';
@@ -11,7 +11,7 @@ import {encodeObsCutPacket,obsCutPacketBytes,obsCutPrimitive} from './obs-cut-pa
 const need=(ok,code)=>{if(!ok)throw new DeviceExecutionError('execution_encoding_'+code);};
 const ref=(id,value)=>({id,revision:'1',digest:digest(value)});
 const hash=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
-const parse=cacheVerifiedDocument((text,expected)=>{const v=JSON.parse(text);need(canonical(v)===text&&digest(v)===expected,'integrity');return v;});
+const parse=(text,hash)=>readVerifiedJson(text,hash,need);
 const written=result=>need(result.changes===1,'storage');
 const row=sqliteRow;
 const reservation=(prepare,command,binding)=>{

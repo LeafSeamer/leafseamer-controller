@@ -1,6 +1,8 @@
 import {supportsStorageRevision} from './storage-revision.mjs';
 import {encodingOnlyFrame} from './command-encoding-store.mjs';
 import crypto from 'node:crypto';
+import {readVerifiedJson} from './verified-document-cache.mjs';
+import {sqliteTuple} from './sqlite-rows.mjs';
 import fs from 'node:fs';
 import {IdentityError} from './identity-crypto.mjs';
 import {canonical,digest,same} from './auth-clock-value.mjs';
@@ -33,7 +35,7 @@ function validate(record){
   else if(v&&typeof v==='object')for(const [k,x]of Object.entries(v))walk(x,p+'/'+k.replaceAll('~','~0').replaceAll('/','~1'));};
  walk(value,'');validateValue(readSchema,value,numbers);return record;
 }
-function original(text,hash){const value=JSON.parse(text);need(canonical(value)===text&&'sha256:'+crypto.createHash('sha256').update(text).digest('hex')===hash,'record_integrity');return value;}
+const original=(text,hash)=>readVerifiedJson(text,hash,need,'record_integrity');
 const actor=proof=>({principal_id:proof.principal_id,session_id:proof.session_id,authorization_revision:proof.policy_revision,
  issuer_id:proof.issuer_id,issuer_epoch:proof.issuer_epoch,local_subject_id:proof.principal_id});
 export function commandPolicyInput(value,execution,scheduleBinding=null){
@@ -280,14 +282,14 @@ export function readCommandResource(db,saved){
 export function readOriginalRecord(db,id){return memoExecutionRead(db,'command-record-initial',id,()=>readInitialRecord(db,id));}
 function readInitialRecord(db,id){
  need(db.inTransaction,'writer');
- const row=db.prepare(`SELECT s.body_jcs,s.body_digest,c.command_body,c.command_digest,c.admission_binding_body,k.content_body,k.request_digest,
+ const row=sqliteTuple(db,`SELECT s.body_jcs,s.body_digest,c.command_body,c.command_digest,c.admission_binding_body,k.content_body,k.request_digest,
   a.adjudication_body,a.adjudication_digest,p.body_jcs,p.body_digest,r.record_jcs,r.record_digest,r.state_jcs,r.state_digest,r.manifest_jcs,r.manifest_digest,
   h.body_jcs,h.body_digest,r.commit_id,a.commit_id,n.commit_body,z.capacity_profile_ref_body,z.dimensions_body
   FROM command_admission_source s JOIN ca_command_initial c USING(command_id,key_id) JOIN ca_request_key k USING(key_id)
   JOIN ca_adjudication a USING(key_id) JOIN command_policy p USING(command_id) JOIN command_resource_claim h USING(command_id)
   JOIN command_revision r USING(command_id) JOIN ca_commit n ON n.commit_id=r.commit_id JOIN ca_reservation z USING(command_id,key_id)
   JOIN ca_audit audit ON audit.commit_id=n.commit_id JOIN ca_notification notice ON notice.commit_id=n.commit_id
-  WHERE s.command_id=? AND r.revision=1`).raw().get(id);
+  WHERE s.command_id=? AND r.revision=1`,id);
  need(row,'record_missing');const [st,sh,ib,ih,ab,cb,ch,at,ah,pt,ph,rt,rh,sst,ssh,mt,mh,ht,hh,commit,admitCommit,ct,cr,dimensions]=row;
  const source=original(st,sh),initial=original(ib.toString(),ih),content=original(cb.toString(),ch),policy=original(pt,ph),state=original(sst,ssh),manifest=original(mt,mh),claim=original(ht,hh),adjudication=JSON.parse(at.toString());
  const {adjudication_digest,...a}=adjudication,automated=source.metadata.origin==='automation';
@@ -447,10 +449,10 @@ function readLifecycleRevision(db,initial,head){
  return memoExecutionRead(db,'command-lifecycle-revision',[initial.source.command_id,...head],()=>readLifecycleOriginal(db,initial,head));
 }
 function readLifecycleOriginal(db,initial,head){
- const row=db.prepare(`SELECT r.record_jcs,r.record_digest,r.state_jcs,r.state_digest,r.manifest_jcs,r.manifest_digest,
+ const row=sqliteTuple(db,`SELECT r.record_jcs,r.record_digest,r.state_jcs,r.state_digest,r.manifest_jcs,r.manifest_digest,
   c.body_jcs,c.body_digest,c.audit_jcs,c.notification_jcs,c.revision,c.command_id FROM command_lifecycle_revision r
-  JOIN command_lifecycle_commit c USING(command_id,revision,commit_id) WHERE r.command_id=? AND r.revision=? AND r.commit_id=?`)
-  .raw().get(initial.source.command_id,...head);
+  JOIN command_lifecycle_commit c USING(command_id,revision,commit_id) WHERE r.command_id=? AND r.revision=? AND r.commit_id=?`,
+  initial.source.command_id,...head);
  need(row&&row[10]===head[0]&&row[11]===initial.source.command_id,'lifecycle_head');
  if(head[0]===6&&Number(db.pragma('user_version',{simple:true}))>=108)return readObsCutReconciliation(db,initial,head,row);
  if(head[0]===3&&Number(db.pragma('user_version',{simple:true}))>=105&&

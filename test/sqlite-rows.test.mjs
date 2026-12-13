@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import {sqliteRows,sqliteRow} from '../src/sqlite-rows.mjs';
+import {sqliteRows,sqliteRow,sqliteTuple} from '../src/sqlite-rows.mjs';
+
+test('位置查询保留重名列并在每次绑定时重读数据',t=>{
+ const db=new Database(':memory:');t.after(()=>db.close());
+ db.exec("CREATE TABLE fact(id INTEGER PRIMARY KEY,body TEXT);INSERT INTO fact VALUES(1,'a'),(2,'b')");
+ const read=id=>sqliteTuple(db,'SELECT a.body,b.body FROM fact a JOIN fact b ON b.id<>a.id WHERE a.id=?',id);
+ assert.deepEqual(read(1),['a','b']);
+ db.exec("UPDATE fact SET body='c' WHERE id=1");
+ assert.deepEqual(read(2),['b','c']);
+ assert.equal(read(3),undefined);
+});
 
 test('复用查询仍读取当前行，写入和回滚不会复用旧权限结果',t=>{
  const db=new Database(':memory:');t.after(()=>db.close());

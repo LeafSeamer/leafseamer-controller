@@ -22,3 +22,8 @@ export function sqliteRow(db,sql,...args){
  const query=statement(db,sql),value=query.get(...args);
  return value&&Object.fromEntries(query.columns().map((column,index)=>[column.name,value[index]]));
 }
+
+// 按位置读取的联表查询可能有重名列。复用语句，每次重新绑定并读取完整行。
+export function sqliteTuple(db,sql,...args){
+ return statement(db,sql).get(...args);
+}

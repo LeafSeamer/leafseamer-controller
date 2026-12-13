@@ -1,6 +1,6 @@
 import {supportsStorageRevision} from './storage-revision.mjs';
 import {sqliteRow} from './sqlite-rows.mjs';
-import {cacheVerifiedDocument} from './verified-document-cache.mjs';
+import {readVerifiedJson} from './verified-document-cache.mjs';
 import {withExecutionReadView,memoExecutionRead} from './execution-read-view.mjs';
 import crypto from 'node:crypto';
 import {canonical,digest,same} from './auth-clock-value.mjs';
@@ -13,7 +13,7 @@ import {deviceExecutionVersion,assertDeviceExecutionFeatures} from './sdk/device
 const need=(ok,code)=>{if(!ok)throw new DeviceExecutionError('command_guard_'+code);};
 const ref=(id,v)=>({id,revision:'1',digest:digest(v)});
 const hash=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
-const parse=cacheVerifiedDocument((text,hash)=>{const v=JSON.parse(text);need(canonical(v)===text&&'sha256:'+crypto.createHash('sha256').update(text).digest('hex')===hash,'integrity');return v;});
+const parse=(text,hash)=>readVerifiedJson(text,hash,need);
 const written=result=>need(result.changes===1,'storage');
 const row=sqliteRow;
 const body=final=>commandGuardInstallBody(final.value,final.clock_reference?.reference_context);

@@ -1,4 +1,5 @@
 import canonicalize from 'canonicalize';
+import {sqliteTuple} from './sqlite-rows.mjs';
 import {cacheVerifiedDocument} from './verified-document-cache.mjs';
 import {protectControlAuthorization} from './device-authorization-state.mjs';
 import {assertInitialReadyTransition} from './device-initial-ready.mjs';
@@ -42,15 +43,15 @@ export function saveControlSources(db,commit,kind,domain){
 }
 export function readControlSource(db,device,revision){
  need(db.inTransaction,'source_writer');
- const row=db.prepare(`SELECT s.source_id,s.change_kind,s.clock_domain_id,s.descriptor_digest,s.observed_tick,s.body_jcs,s.body_digest,r.body_jcs,r.body_digest,c.kind
+ const row=sqliteTuple(db,`SELECT s.source_id,s.change_kind,s.clock_domain_id,s.descriptor_digest,s.observed_tick,s.body_jcs,s.body_digest,r.body_jcs,r.body_digest,c.kind
   FROM control_state_source s JOIN control_record_revision r USING(device_id,revision) JOIN control_change_commit c ON c.commit_id=s.source_id
-  WHERE s.device_id=? AND s.revision=? AND r.commit_id=s.source_id`).raw().get(device,Number(revision));
+  WHERE s.device_id=? AND s.revision=? AND r.commit_id=s.source_id`,device,Number(revision));
  need(row,'source_missing');
  return readControlOriginal(...row,device,String(revision));
 }
 export function currentControlSource(db,device){
- need(db.inTransaction,'source_writer');const revision=db.prepare('SELECT revision FROM control_record_head WHERE device_id=?').pluck().get(device);
+ need(db.inTransaction,'source_writer');const revision=sqliteTuple(db,'SELECT revision FROM control_record_head WHERE device_id=?',device)?.[0];
  need(revision!==undefined,'source_missing');const current=readControlSource(db,device,revision);
- const authority=db.prepare("SELECT s.revision FROM control_state_source s JOIN control_change_commit c ON c.commit_id=s.source_id WHERE s.device_id=? AND s.change_kind NOT IN ('ready','gate_protect') ORDER BY s.revision DESC LIMIT 1").pluck().get(device);
+ const authority=sqliteTuple(db,"SELECT s.revision FROM control_state_source s JOIN control_change_commit c ON c.commit_id=s.source_id WHERE s.device_id=? AND s.change_kind NOT IN ('ready','gate_protect') ORDER BY s.revision DESC LIMIT 1",device)?.[0];
  need(authority!==undefined,'source_missing');return {current,authority:readControlSource(db,device,authority)};
 }

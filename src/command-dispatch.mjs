@@ -1,6 +1,6 @@
 import {supportsStorageRevision} from './storage-revision.mjs';
 import {sqliteRow} from './sqlite-rows.mjs';
-import {cacheVerifiedDocument} from './verified-document-cache.mjs';
+import {readVerifiedJson} from './verified-document-cache.mjs';
 import crypto from 'node:crypto';
 import {canonical,digest,same} from './auth-clock-value.mjs';
 import {DeviceExecutionError,executionWire} from './device-execution-channel.mjs';
@@ -13,7 +13,7 @@ import {withExecutionReadView,memoExecutionRead} from './execution-read-view.mjs
 import {deviceExecutionVersion,assertDeviceExecutionFeatures} from './sdk/device-execution.mjs';
 const need=(ok,code)=>{if(!ok)throw new DeviceExecutionError('command_dispatch_'+code);};
 const ref=(id,v)=>({id,revision:'1',digest:digest(v)});
-const parse=cacheVerifiedDocument((text,hash)=>{const v=JSON.parse(text);need(canonical(v)===text&&'sha256:'+crypto.createHash('sha256').update(text).digest('hex')===hash,'integrity');return v;});
+const parse=(text,hash)=>readVerifiedJson(text,hash,need);
 const written=result=>need(result.changes===1,'storage');
 const hash=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
 const row=sqliteRow;

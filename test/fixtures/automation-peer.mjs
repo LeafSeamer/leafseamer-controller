@@ -8,7 +8,7 @@ import {createIntrospectionEndpoint} from '../../dist/introspection-http.mjs';
 import {createSubscriptionEndpoint} from '../../dist/service-subscription-http.mjs';
 import {startRunProtectionDelivery} from '../../dist/run-approval-protection-completion.mjs';
 export async function automationPeer({business,manager,config,device,refresh,report,publishBufferedEvent=null,configurePublicationGui=null,readReferenceBundle=null,
- openArmTarget=null,publishArmedEvent=null,readExecutionState=null,readRecoveryTargetEffect=null}){
+ prepareRecoveryTarget=null,openArmTarget=null,publishArmedEvent=null,readExecutionState=null,readRecoveryTargetEffect=null}){
  const identity={service_id:business.identity.service_id,database_instance_id:business.identity.database_instance_id,service_kind:'controller',
   issuer_id:manager.logged.session.issuer_id,issuer_epoch:manager.logged.session.issuer_epoch,credential_id:crypto.randomUUID()};
  let failureCount=0;const trace=(name,fn)=>(...args)=>{const failed=error=>{if(failureCount++<32)report({event:'peer-transport-failure',method:name,code:error.code,stack:error.stack});throw error;};try{const value=fn(...args);return value?.then?value.catch(failed):value;}catch(error){return failed(error);}};
@@ -105,6 +105,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   if(command==='sourceSnapshotCut')return business.workerLaunches.eventScopes.snapshotCut(value);
   if(command==='publishBufferedEvent'&&publishBufferedEvent)return publishBufferedEvent();
   if(command==='openArmTarget'&&openArmTarget)return openArmTarget();
+  if(command==='prepareRecoveryTarget'&&prepareRecoveryTarget&&!targetOpening){await prepareRecoveryTarget();return true;}
   if(command==='openRecoveryTarget'&&config.recovery_execute&&openArmTarget){
    targetOpening??=openArmTarget();
    targetOpening.catch(()=>{});
