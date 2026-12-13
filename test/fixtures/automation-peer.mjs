@@ -17,7 +17,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
  const subscriptions=subscriptionEndpoint?{...subscriptionEndpoint,sweep:trace('sweep',()=>subscriptionEndpoint.sweep()),handle:trace('handle',async args=>{const reply=await subscriptionEndpoint.handle(args);return {...reply,beforeSend:trace('beforeSend',()=>reply.beforeSend())};}),channel:{...subscriptionEndpoint.channel,open(...args){const app=subscriptionEndpoint.channel.open(...args);return Object.fromEntries(Object.entries(app).map(([name,fn])=>[name,trace('channel.'+name,fn)]));}}}:null;
  const endorsements=manager.sessions.runApprovalEndorsements,policies=manager.sessions.runEndorsementPolicies,preparations=manager.sessions.runPreparations;
  const commands=preparations?.automationCommands;
- let lostReplySocket=null;
+ let lostReplySocket=null,revealRecoveryResult=false;
  let armedEventRequested=false,triggerPlanGrant=null,targetOpening=null;
  async function prepareEligibility(binding,socket,request,options){
   if(options?.recovery)return preparations.prepareEligibility(binding,socket,request,options);
@@ -69,7 +69,12 @@ export async function automationPeer({business,manager,config,device,refresh,rep
     report({event:'automation-submit-reply-dropped',reference});
    }
    return response;
-  }),lookup(binding,socket,request){
+  }),result(binding,socket,request){
+   const read=commands.result(binding,socket,request);
+   if(config.recovery_execute&&request.action.execution_ref.revision==='2'&&!revealRecoveryResult)
+    return {...read,terminal:null};
+   return read;
+  },lookup(binding,socket,request){
    const result=commands.lookup(binding,socket,request);
    if(lostReplySocket&&socket!==lostReplySocket&&result.state==='found'&&result.adjudication.command_ref)
     report({event:'automation-submit-found',reference:result.adjudication.command_ref});
@@ -124,6 +129,14 @@ export async function automationPeer({business,manager,config,device,refresh,rep
   }
   if(command==='checkRunApproval')return (await endorsements.prepareRunApproval(value.binding_id,value.approval_ref)).eligibility;
   if(command==='readRunInitiator')return transport.readRunInitiator(value.binding_id,value.operation_ref);
+  if(command==='releaseRecoveryResult'&&config.recovery_execute){revealRecoveryResult=true;return true;}
+  if(['authenticateSettlementReviewer','authenticateSubscriptionManager'].includes(command)&&config.recovery_execute){
+   const pair=api.get(manager.auth,value),logged=await manager.sessions.login({login:'role.test',password:'Synthetic-role-password-123'});
+   const session={credential_id:logged.credential_id,secret:logged.secret,csrf:logged.csrf};
+   const result=await manager.sessions.issueToken(session,{request_id:crypto.randomUUID(),audience:pair.peer_service_id,
+    requested_scopes:command==='authenticateSubscriptionManager'?['auth.manage']:['request.create','request.read','run.read','run.resume']});
+   return {token:'v1.'+result.token.token_id+'.'+result.secret,principal_id:logged.session.principal_id};
+  }
   const renewRecoveryIdentity=command==='renewRecoveryIdentity'&&config.recovery_execute;
   if(command==='issueIdentity'||renewRecoveryIdentity){
    const record=api.get(manager.auth,value),now=manager.real.current(),permissions=['auth.manage','auth.read','request.create','request.read','definition.read','definition.edit'];
@@ -152,7 +165,7 @@ export async function automationPeer({business,manager,config,device,refresh,rep
  }
  return {async close(){closing=true;await protectionDelivery?.close();await transport.close();},async phase(name,{running=true}={}){
   report({event:'binding-peer-phase',phase:name,pid:process.pid,identity,origin:transport.origin,configuration:transport.configuration,principal_id:manager.logged.session.principal_id,device_id:device});
-  const deadline=performance.now()+(config.native_receiver_age?100000:60000);let refreshed=0;
+  const deadline=performance.now()+(config.recovery_execute?180000:config.native_receiver_age?100000:60000);let refreshed=0;
   for(;;){
    if(performance.now()>=deadline)throw new Error('automation_peer_phase_timeout');
    if(running&&performance.now()-refreshed>400){await refresh();refreshed=performance.now();}

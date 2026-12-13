@@ -144,6 +144,8 @@ async function openSuccessorGate(device,{checkObsSample=false}={}){
 }
 async function runSuccessor(device,parameters={value:23},contextId=commandRequest.context_id){
  const {opening,opened}=await openSuccessorGate(device);
+ // 恢复场景在开闸后重新向监督器取证，避免沿用准备开闸之前的工作进程观察。
+ if(input.automation_peer?.recovery_execute)await business.workerLaunches.runtime.refreshCurrent(key);
  if(input.automation_peer?.recovery_reconciliation)await source.refreshCoreObservation();
  const request={...commandRequest,parameters,context_id:contextId,idempotency_key:crypto.randomUUID(),dispatch:{mode:'immediate',max_queue_ms:10000}};
  const accepted=await commandHttp('POST','/api/v1/commands',request);
