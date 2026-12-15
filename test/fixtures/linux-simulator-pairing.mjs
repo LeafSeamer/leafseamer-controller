@@ -60,10 +60,10 @@ export async function admitSimulatorReference(t,{store,runtime,clock,withdrawal=
   }};
 }
 
-export async function startSimulatorPairing(t,{store,sessions,real,profile,assertCurrent,reference=null,openTarget=null,reconcileScheduledWrite=false}){
+export async function startSimulatorPairing(t,{store,sessions,real,profile,assertCurrent,reference=null,openTarget=null,openEventTarget=null,reconcileScheduledWrite=false}){
   let targetOpening;
-  const commands=openTarget?sessions.runPreparations.automationCommands:null;
-  assert.ok(!openTarget||commands);
+  const commands=openTarget||openEventTarget?sessions.runPreparations.automationCommands:null;
+  assert.ok(!(openTarget||openEventTarget)||commands);
   const {service_id,database_instance_id}=store.identity,{issuer_id,issuer_epoch}=store.enrollment.summary();
   const {peers,...settings}=profile.pairing;
   const identity={service_id,database_instance_id,service_kind:'controller',issuer_id,issuer_epoch,credential_id:settings.credential_id};
@@ -109,8 +109,10 @@ export async function startSimulatorPairing(t,{store,sessions,real,profile,asser
     automationCommands:commands?{
       async submit(...args){
         assertCurrent();
-        assert.ok(targetOpening);
-        await targetOpening;
+        // 事件场景只为收到的目标请求开闸。重投仍等待原开闸结果，不能续期。
+        const opening=openEventTarget?openEventTarget():targetOpening;
+        assert.ok(opening);
+        await opening;
         const result=await commands.submit(...args);
         assertCurrent();
         if(result.created&&result.adjudication.command_ref){

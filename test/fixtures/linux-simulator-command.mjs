@@ -83,7 +83,7 @@ async function openSimulatorGate({store,operator,supervision,key,device,manual,s
     expected_state_ref:current.state_ref,expected_context_digest:current.context_digest});
   const state=sessions.consumeDeviceAuthorizationRecovery(token,recovery.receipt.id);
   const evidence=sessions.selectDeviceAuthorizationEvidence({...original,request_id:id(),expected_state_ref:state.ref,expected_evidence_ref:null});
-  await refresh(automatic);
+  await refresh(automatic||!!waitForClockRenewal);
   if(openSource){await openSource();await refresh();}
   const renewed=sessions.selectDeviceAuthorizationEvidence({...input(),request_id:id(),expected_state_ref:state.ref,expected_evidence_ref:evidence.ref});
   const resources=sessions.selectInitialDeviceResources({request_id:id(),device_id:device,expected_evidence_ref:renewed.ref});
@@ -95,8 +95,8 @@ export function openAutomaticSimulator(input){
   return openSimulatorGate({...input,automatic:true});
 }
 
-export async function writeManualSimulator({store,operator,supervision,key,device,manual,value,successor=false,openTarget}){
-  const openSource=()=>openSimulatorGate({store,operator,supervision,key,device,manual,successor});
+export async function writeManualSimulator({store,operator,supervision,key,device,manual,value,successor=false,openTarget,waitForClockRenewal}){
+  const openSource=()=>openSimulatorGate({store,operator,supervision,key,device,manual,successor,waitForClockRenewal});
   if(openTarget)await openTarget(openSource);
   else await openSource();
   const {sessions,real}=operator,{token,context}=manual;

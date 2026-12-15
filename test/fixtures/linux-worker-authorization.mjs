@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import canonicalize from 'canonicalize';
 import {openLinuxCoreBootstrap} from '../../dist/linux-core-bootstrap.mjs';
 import {openNativeClock} from '../../dist/native-clock.mjs';
+import {currentStorageRevision} from '../../dist/storage-revision.mjs';
 import {setup} from './extension-capabilities.mjs';
 import {authenticated} from './extension-auth.mjs';
 import {workerIntent} from './core-binding.mjs';
@@ -74,8 +75,10 @@ async function waitForEvent(store,device,sequence,value){
   const until=performance.now()+4000;
   for(;;){
     const published=store.workerLaunches.deviceEvents(device);
+    // 来源和自动目标共用一个工作进程，各自的事件确认独立计数。
     const acknowledged=inspect(input.data,db=>db.prepare(
-      "SELECT count(*) FROM device_module_frame WHERE direction='w2c' AND message_type='EVENT_ACKED'").pluck().get());
+      `SELECT count(*) FROM device_module_frame WHERE direction='w2c' AND message_type='EVENT_ACKED'
+       AND json_extract(frame_jcs,'$.body.device_id')=?`).pluck().get(device));
     if(published.events.length===sequence&&acknowledged===sequence){
       const event=published.events.at(-1);
       assert.deepEqual(event.origin.payload.value,{value,write_sequence:String(sequence)});
@@ -93,6 +96,11 @@ try{
   fixture.after(()=>channel.close());
   const runtime=await channel.accept({identity:input.policy,source:clock});
   const {binding,supervision,policy,extensionInstallationSource}=runtime;
+  if(input.paired?.eventDispatch){
+    fixture.after(supervision.subscribeLost(error=>{
+      process.stdout.write(JSON.stringify({event:'simulator_supervision_lost',code:error.code,timing:error.timing})+'\n');
+    }));
+  }
   let installation=null;
   if(compose){
     await waitForFile(input.start,supervision.assertCurrent,10000);
@@ -107,7 +115,7 @@ try{
   }
   const capabilityTemplate=input.channelDirectory?JSON.parse(fs.readFileSync(new URL('../../dist/simulator-control-capability.json',import.meta.url),'utf8')):undefined;
   let targetDevice=null;
-  const x=await setup(fixture,{revision:pairedReference?113:109,directory:input.data,installation,capabilityTemplate,withEnrolledIssuer:!!input.paired,
+  const x=await setup(fixture,{revision:input.paired?.eventDispatch?currentStorageRevision:pairedReference?113:109,directory:input.data,installation,capabilityTemplate,withEnrolledIssuer:!!input.paired,
     reviewedActions:capabilityTemplate?.actions.map(action=>action.action_id),prepareBindings({f,api,request}){
     if(!input.paired?.armPreflight)return;
     targetDevice=f.store.registerDevice({request_id:'target-device',device_kind:'simulator',display_name:'模拟器动作目标'}).device_id;
@@ -123,6 +131,8 @@ try{
       host.content.receipt.platform_profile_ref.object_id=policy.platform_profile_ref.profile_id;
     }
   }});
+  // 扩展登记和人员登录各自涉及持久写入，分段取得新的监督观察。
+  if(input.paired?.eventDispatch)await supervision.refreshCoreObservation();
   const store=x.f.store;
   const withdrawal=input.paired?.scheduledReferenceWithdrawal?scheduledReferenceWithdrawal({databasePath:path.join(input.data,'controller.sqlite'),
     tick:()=>clock.tick(),report:value=>process.stdout.write(JSON.stringify(value)+'\n')}):null;
@@ -137,17 +147,27 @@ try{
     native:{source:clock,descriptor:binding.descriptor},sampleWindowPolicy:'authentication-clock-sample/2'}),
     ...(pairing&&{evidence:pairing.evidence,credentials:input.paired.login})});
   const reference=await installedReference?.start(a.real,referenceBinding);
-  let openTarget;
+  let openTarget,eventOpening;
   if(pairing)pairing.manage=await startSimulatorPairing(fixture,{store,sessions:a.sessions,real:a.real,profile:pairing.profile,
-    assertCurrent:runtime.assertLive,reference,openTarget:scheduled?()=>openTarget():null,reconcileScheduledWrite:input.paired.reconcileScheduledWrite});
+    assertCurrent:runtime.assertLive,reference,openTarget:scheduled?()=>openTarget():null,
+    openEventTarget:input.paired.eventDispatch?()=>eventOpening??=openTarget():null,reconcileScheduledWrite:input.paired.reconcileScheduledWrite});
   const management=compose?await localManagement(store,a,supervision.assertCurrent,pairing&&{tls:pairing.profile.tls,manage:pairing.manage}):null;
   async function manage(operation,request){
+    if(input.paired?.eventDispatch){
+      await supervision.refreshCoreObservation();
+      a.real.refresh();
+    }
     const result=await management.request(operation,request);
+    if(result.status===503)supervision.assertCurrent();
     assert.equal(result.status,200,JSON.stringify(result.body));
     return result.body;
   }
   let approved;
   if(compose){
+    if(input.paired?.eventDispatch){
+      await supervision.refreshCoreObservation();
+      a.real.refresh();
+    }
     assert.equal((await management.request('approve',x.request,{csrf:crypto.randomBytes(32).toString('base64url')})).status,401);
     assert.equal((await management.request('approve',x.request,{headers:{'X-Forwarded-For':'127.0.0.1'}})).status,403);
     assert.equal((await management.request('approve',x.request)).status,403);
@@ -185,23 +205,25 @@ try{
     assert.equal(adopted.binding.gate_state,'closed');
     assert.equal(started.execution.worker_boot_id,adopted.binding.admission_receipt.member_boot_id);
     assert.deepEqual(await manage('start',request),started);
+    const sourceTiming={};
     if(scheduled||openPostArmTarget){
       const waitForClockRenewal=async()=>{
         const {provider}=pairing.evidence;
         const previous=provider.read().health.id;
         const deadline=performance.now()+2500;
         while(provider.read().health.id===previous){
-          assert.ok(performance.now()<deadline,'No new signed clock evidence for simulator target opening');
+          assert.ok(performance.now()<deadline,'No new signed clock evidence for simulator opening');
           await delay(30);
         }
       };
+      if(input.paired?.eventDispatch)sourceTiming.waitForClockRenewal=waitForClockRenewal;
       openTarget=async openSource=>{
         const opened=await openAutomaticSimulator({store,operator:a,supervision,key,device:targetDevice,manual,waitForClockRenewal,openSource});
         withdrawal?.arm();
         return opened.ready.ref;
       };
     }
-    const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:7});
+    const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:7,...sourceTiming});
     simulatorEvent={command,device,event:await waitForEvent(store,device,1,7)};
     const scopeRequest={request_id:crypto.randomUUID(),device_ids:[device]},pairingAdmin=(operation,request)=>
       management.cli(runLocalPairingAdmin,operation,request);
@@ -218,16 +240,19 @@ try{
       publishFixtureFile(ready,canonicalize({device,scope,baseline:simulatorEvent.event,source_ref:current.current_frontiers[0].source_registration_ref,
         ...(targetDevice&&{target_device:targetDevice})}));
       await waitForFile(proceed,runtime.assertLive,input.paired.runApproval?45000:30000);
-      simulatorEvent.incremental={command:await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:23,successor:true}),
+      simulatorEvent.incremental={command:await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:23,successor:true,...sourceTiming}),
         event:await waitForEvent(store,device,2,23)};
       if(input.paired.postArmWrite){
         await waitForFile(input.paired.postArmWrite,runtime.assertLive,45000);
         let targetReady=null;
         const command=await writeManualSimulator({store,operator:a,supervision,key,device,manual,value:29,successor:true,
-          ...(input.paired.keepTargetClosed!==true&&{openTarget:async openSource=>{targetReady=await openTarget(openSource);}})});
+          ...sourceTiming,...(!input.paired.eventDispatch&&input.paired.keepTargetClosed!==true&&{
+            openTarget:async openSource=>{targetReady=await openTarget(openSource);}
+          })});
         simulatorEvent.postArm={targetReady,command,event:await waitForEvent(store,device,3,29)};
       }
       await waitForFile(finish,runtime.assertLive,scheduled?45000:input.paired.armCompletion?18000:12000);
+      if(eventOpening)simulatorEvent.postArm.targetReady=await eventOpening;
     }
     assert.deepEqual(await pairingAdmin('revoke-event-scope',{scope_ref:scope.scope_ref}),{scope_ref:scope.scope_ref,state:'revoked'});
     assert.throws(()=>store.workerLaunches.eventScopes.current(scope.scope_ref),{code:'event_scope_inactive'});
