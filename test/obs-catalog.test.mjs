@@ -8,7 +8,10 @@ import {openNativeClock} from '../dist/native-clock.mjs';
 import {deviceCatalogStore} from '../dist/device-catalog-store.mjs';
 import {readDeviceCapabilities,readDeviceSceneCatalog} from '../dist/device-capability-view.mjs';
 import {deviceModuleJournal} from '../dist/device-module-store.mjs';
-import {obsModuleDefinition as obs} from '../dist/obs-module-profile.mjs';
+import {obsModuleDefinition as obs,obsCutModuleDefinition as cut} from '../dist/obs-module-profile.mjs';
+import {readDeviceAutomationBindings} from '../dist/device-automation-binding.mjs';
+import {deviceBindingsBundle} from '../dist/peer-device-bindings.mjs';
+import {encodeObsCutPacket} from '../dist/obs-cut-packet.mjs';
 import {confirmObsSceneCatalog} from '../dist/obs-scene-confirmation.mjs';
 import {resolveRolePermissions} from '../dist/extension-role-resolution.mjs';
 import {installationDependencies, workerDependencies} from '../dist/worker-dependencies.mjs';
@@ -18,7 +21,7 @@ const sceneA = 'ebc75716-e090-42b1-b9e5-ee8a1dd15879';
 const sceneB = 'c3a343d6-9f64-4862-a151-baf6201a5ae6';
 const data = name => readFileSync(new URL('../dist/' + name, import.meta.url));
 
-function fixture(t) {
+function fixture(t,definition=obs) {
   const db = new Database(':memory:');
   t.after(() => db.close());
   // 当前原生准入由测试装配提供，从这里执行真实核心依赖、日志、目录与样本代码。
@@ -53,9 +56,16 @@ function fixture(t) {
   const binding = {runtime_binding_ref:runtime.ref,ipc_session_id:'channel',member_boot_id:'worker-boot'};
   const content = {receipt:{manifest_digest:digest('manifest'),artifact_set_digest:digest('artifacts')},intake_ref:ref('intake','intake','intake'),
     manifest:{extension_id:'obs',extension_version:'1',entrypoints:[entry],api_versions:['leafseamer-device-module/2']},
-    inventory:{files:[{file_id:'module',role:'module',digest:obs.module},{file_id:'policy',role:'policy',digest:obs.policy}]}};
+    inventory:{files:[{file_id:'module',role:'module',digest:definition.module},{file_id:'policy',role:'policy',digest:definition.policy}]}};
   const selected = {content,entry,approval,permissions:[],resolution:{bindings:[{role_id:'device',kind:'device',values:[device]}]}};
-  const evidence = {format:'leafseamer-static-capability-evidence/1',...content.receipt,intake_ref:content.intake_ref,documents:[{template:obs.template}]};
+  if(definition===cut){
+    service.schema_revision='103';
+    Object.assign(content.manifest,{api_versions:['leafseamer-device-module/2','leafseamer-device-primitives/1'],ipc_versions:['device-module/3'],
+      roles:[{role_id:'device',kind:'device',minimum:1,maximum:1}],capability_template_file_ids:['template']});
+    content.inventory.files.push({file_id:'template',role:'schema',digest:'sha256:'+createHash('sha256').update(data('obs-cut-module-capability.json')).digest('hex')});
+    selected.permissions.push({kind:'device_scope',scope:{devices:[device],action_ids:['obs.program_scene.set'],trigger_ids:[]}});
+  }
+  const evidence = {format:'leafseamer-static-capability-evidence/1',...content.receipt,intake_ref:content.intake_ref,documents:[{template:definition.template}]};
   db.prepare('INSERT INTO device_record VALUES (?,?,?)').run('obs',Buffer.from(canonical(descriptor)),device.digest);
   db.prepare('INSERT INTO obs_local_resource VALUES (?,?,?,?)').run('obs',canonical(resource),resourceRef.digest,'registration');
   db.prepare('INSERT INTO obs_local_resource_commit VALUES (?,?,?)').run('registration','obs',canonical({
@@ -80,6 +90,7 @@ function fixture(t) {
     catalog.receive(frame);
   }
   return {db,selected,catalog,receive,resourceRef,secretRef,
+    automation:(expected=null)=>db.transaction(()=>readDeviceAutomationBindings(db,view(),expected)).immediate(),
     dependencies:()=>db.transaction(dependencies).immediate(),
     prepared:()=>db.transaction(()=>workerDependencies(db,service,intent,selected)).immediate(),
     read:()=>db.transaction(()=>readDeviceCapabilities(db,view())).immediate(),
@@ -178,15 +189,20 @@ test('错配模块、资源、凭据引用和发布的目录均不获批准',t=>
   assert.equal(f.db.prepare('SELECT count(*) FROM device_catalog_approval').pluck().get(),0);
 });
 
-test('OBS 重新连接同一组 UUID 后需要新的人员确认',t=>{
-  const f=fixture(t), sql=data('obs-scene-confirmation.sql').toString('utf8');
+for(const definition of [obs,cut])test(definition.qualification+' 重连后必须重新确认，仅当前 Cut 可以读取自动化绑定',t=>{
+  const f=fixture(t,definition), sql=data('obs-scene-confirmation.sql').toString('utf8');
   f.db.exec('PRAGMA user_version=100; CREATE TABLE auth_session(session_id TEXT PRIMARY KEY, state TEXT, issuer_id TEXT, issuer_epoch TEXT, principal_id TEXT);');
   f.db.exec(sql.slice(sql.indexOf('CREATE TABLE obs_scene_confirmation')));
+  if(definition===cut){
+    const migration=data('obs-cut-execution.sql').toString('utf8');
+    f.db.exec(migration.slice(migration.indexOf('DROP TRIGGER obs_scene_confirmation_parent'),migration.indexOf('DROP TRIGGER device_execution_binding_parent')));
+    f.db.exec('PRAGMA user_version=103');
+  }
   const actor={session_id:'actor-session',issuer_id:'core',issuer_epoch:'issuer',principal_id:'principal',authorization_revision:'1',acquisition_ref:{id:'clock'}};
   f.db.prepare("INSERT INTO auth_session VALUES(?, 'active', ?, ?, ?)").run(actor.session_id,actor.issuer_id,actor.issuer_epoch,actor.principal_id);
   const scenes=[{obs_scene_uuid:sceneB,display_name:'B'},{obs_scene_uuid:sceneA,display_name:'A'}];
   const connect=session=>{
-    f.receive('CONNECTED',{device_session_id:session,identity:obs.identity,catalog:obs.catalog});
+    f.receive('CONNECTED',{device_session_id:session,identity:definition.identity,catalog:definition.catalog});
     f.receive('CAPTURED',{device_session_id:session,capture_id:'capture-'+session,value:{sample_sequence:'1',program_scene_uuid:sceneA,scenes}});
   };
   const read=()=>f.db.transaction(()=>f.readScenes()).immediate();
@@ -194,15 +210,38 @@ test('OBS 重新连接同一组 UUID 后需要新的人员确认',t=>{
     {request_id,expected_catalog_digest},actor)).immediate();
   connect('first');
   const first=read(),initial=digest(first);
-  assert.equal(confirm('request',initial).status,'ready');
+  const denied={code:definition===cut?'device_automation_scene_confirmation':'device_automation_registration_required'};
+  assert.throws(f.automation,denied);
+  const confirmed=confirm('request',initial);
+  assert.equal(confirmed.status,'ready');
+  let original;
+  if(definition===cut){
+    original=f.automation();
+    const {registration,registration_ref,bindings}=original;
+    deviceBindingsBundle(original,{scope:registration.scope,device_id:'obs',expected_registration_ref:registration_ref});
+    assert.doesNotMatch(canonical(original),/secret_ref|secret_id|obs_websocket|127\.0\.0\.1/);
+    assert.equal(canonical(original).includes(sceneA),false);
+    assert.deepEqual(bindings[1].value.parameter_slots,[]);
+    assert.deepEqual(bindings[1].value.footprint.failure_writes,['obs/isolated_cut']);
+    assert.deepEqual(registration.scene_refs.map(r=>r.scene_id),confirmed.entries.map(e=>e.scene_id));
+    for(const scene_ref of registration.scene_refs)encodeObsCutPacket(confirmed,confirmed,{scene_ref});
+    assert.deepEqual(f.automation(registration_ref),original);
+  }else assert.throws(f.automation,denied);
   assert.throws(()=>f.db.exec("UPDATE obs_scene_confirmation SET request_id='other'"),/immutable_obs_scene_confirmation/);
   f.receive('DISCONNECTED',{device_session_id:'first'});
   assert.throws(read,{code:'device_capabilities_unavailable'});
   connect('reconnected');
   const second=read();
+  assert.throws(f.automation,denied);
   assert.equal(second.status,'unconfirmed');
   assert.notEqual(second.collection_ref,first.collection_ref);
   assert.throws(()=>confirm('request',initial),{code:'obs_scene_confirmation_stale'});
   assert.throws(()=>confirm('request',digest(second)),{code:'obs_scene_confirmation_conflict'});
-  assert.equal(confirm('reconnect',digest(second)).status,'ready');
+  const next=confirm('reconnect',digest(second));
+  assert.equal(next.status,'ready');
+  if(definition===cut){
+    assert.throws(()=>f.automation(original.registration_ref),{code:'device_automation_registration_stale'});
+    assert.throws(()=>encodeObsCutPacket(next,next,{scene_ref:original.registration.scene_refs[0]}),{code:'obs_cut_packet_stale_reference'});
+    assert.notDeepEqual(f.automation().registration.scene_refs,original.registration.scene_refs);
+  }
 });

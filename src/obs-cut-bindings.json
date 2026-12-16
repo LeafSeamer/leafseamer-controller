@@ -1,0 +1,33 @@
+{
+  "format": "leafseamer-fixed-binding-review/1",
+  "review_id": "leafseamer.obs.isolated_cut.bindings",
+  "revision": "1",
+  "footprint_review_digest": "sha256:600ee2f003ac8c087b759fa7e93e1f6377c22df2eadb2bcb771c73dc965ac5eb",
+  "parameter_scope": "all_allowed_parameters",
+  "parameter_slots": [],
+  "observation_projections": [
+    {
+      "pointer": "/program_scene_uuid",
+      "value_type": {
+        "kind": "string",
+        "unit": null
+      }
+    },
+    {
+      "pointer": "/sample_sequence",
+      "value_type": {
+        "kind": "integer_string",
+        "unit": null
+      }
+    }
+  ],
+  "result_projections": [
+    {
+      "pointer": "/program_scene_uuid",
+      "value_type": {
+        "kind": "string",
+        "unit": null
+      }
+    }
+  ]
+}

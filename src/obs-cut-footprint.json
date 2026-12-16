@@ -1,0 +1,13 @@
+{
+  "format": "leafseamer-fixed-footprint-review/1",
+  "review_id": "leafseamer.obs.isolated_cut.footprint",
+  "revision": "1",
+  "semantics_revision": "1",
+  "module_digest": "sha256:c93809e3e1081096d638ed959ca915d689f8bcd959d70e499f2e3ce0b1a0f8f8",
+  "protocol_io_policy_digest": "sha256:c5c3d80362492e5e27a74afe9c1b0d3c0f688937b373625ae71f7073862e57fe",
+  "template_digest": "sha256:a625e88128156917064204fdc9df0c853bb2abe878cef78347c70fcaab97961f",
+  "parameter_scope": "all_allowed_parameters",
+  "action_id": "obs.program_scene.set",
+  "effect_scope": "all_isolated_obs_instances_and_shared_worker",
+  "safe_failure_classes": []
+}
