@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import canonicalize from 'canonicalize';
 import Database from 'better-sqlite3';
 import {selectedHandshake} from '../dist/device-execution-handshake.mjs';
+import {obsCutModuleDefinition as cut} from '../dist/obs-module-profile.mjs';
 import {fixedWorkerExecutionFeatures} from '../dist/device-worker-execution.mjs';
 import {deviceWorkerSession} from '../dist/device-worker-session.mjs';
 import {deviceExecutionGate} from '../dist/device-execution-gate.mjs';
@@ -98,6 +99,26 @@ test('无参考时间OPEN经协商会话进入实际闸，ACK保留null且未协
   await until(()=>denied.session.state.phase==='closed');assert.equal(denied.writes.length,1);
   assert.equal(denied.seen.filter(v=>v.type==='OPEN_GATE').length,0);assert.equal(denied.devices.get('a').state.open,false);
   assert.match(denied.errors[0].reason??denied.errors[0].message,/execution_feature_missing|execution_reference_snapshot_required/);
+ }
+});
+
+test('隔离 Cut 只协商即时自动化，旧库或旧 Worker 保留手动能力',t=>{
+ const db=new Database(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE extension_candidate(installation_id TEXT,content_jcs TEXT,content_digest TEXT)');
+ const entry={entry_id:'worker',kind:'worker',loader:'node_module',file_id:'module',io_policy_file_id:'policy'};
+ const manifest={extension_id:'obs',entrypoints:[entry]},inventory={files:[
+  {file_id:'module',role:'module',digest:cut.module},{file_id:'policy',role:'policy',digest:cut.policy}]};
+ db.prepare('INSERT INTO extension_candidate VALUES(?,?,?)').run('installation',canonicalize({manifest,inventory}),hash({manifest,inventory}));
+ const runtime={launch_intent:{extension_binding:{installation_ref:{object_id:'installation'},
+  manifest_digest:hash(manifest),artifact_set_digest:hash(inventory),entry_id:'worker'}}};
+ const {automation,reference,without_reference,manual}=deviceExecutionCapabilities;
+ const offered=fixedWorkerExecutionFeatures('obs_cut'),previous=offered.filter(value=>!automation.includes(value));
+ for(const [schema,supported_features,automatic] of [[102,offered,false],[103,previous,false],[103,offered,true]]){
+  db.pragma('user_version='+schema);
+  const selection=selectedHandshake(db,runtime,{body:{module_id:'obs',module_digest:cut.module,supported_features}},{referenceConfigured:true});
+  assert.ok([...manual,...without_reference].every(feature=>selection.includes(feature)));
+  assert.ok(reference.every(feature=>!selection.includes(feature)));
+  assert.ok(automation.every(feature=>selection.includes(feature)===automatic));
  }
 });
 

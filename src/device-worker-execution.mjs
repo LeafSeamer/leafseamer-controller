@@ -22,7 +22,7 @@ export function fixedWorkerExecutionFeatures(profile){
  const {base,initial_control,manual,without_reference,automation,reference}=deviceExecutionCapabilities;
  return [...base,...initial_control,
   ...(profile?[...manual,...without_reference]:[]),
-  ...(profile==='memory'?[...automation,...reference]:[])];
+  ...(profile==='memory'?[...automation,...reference]:profile==='obs_cut'?automation:[])];
 }
 
 // 仅固定host调用。配置取自受监督模块通道的核心持久Binding，命令帧不能更换配置。

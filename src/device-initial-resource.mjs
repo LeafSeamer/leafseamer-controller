@@ -1,4 +1,5 @@
 import {supportsStorageRevision} from './storage-revision.mjs';
+import {deviceExecutionCapabilities} from './sdk/device-execution.mjs';
 import {cacheVerifiedDocument} from './verified-document-cache.mjs';
 import {dispatchRiskFrame} from './command-dispatch.mjs';
 import {guardOnlyFrame} from './command-guard.mjs';
@@ -43,7 +44,7 @@ const decodeEvidence=cacheVerifiedDocument((text,hash)=>{
 
 // 初始来源原件保持空库存；精确T2后继另返回非空资源当前资格，不能替代hold释放或恢复。
 // 全部输入取自同一writer内的实际运行、已批准固定模块、原始采样、屏障与命令/出站账本。
-export function deviceInitialResource({db,service,writer,evidenceCurrent,domain,attachCurrent,attachRead}){
+export function deviceInitialResource({db,service,writer,evidenceCurrent,domain,attachCurrent,attachRead,deviceAutomationCurrent=null}){
  function obsInventory(execution,catalog,sample){
   const q=catalog.qualification,plan=execution.primitive_plan;
   need(q.qualification===obsCutModuleDefinition.qualification&&
@@ -79,7 +80,18 @@ export function deviceInitialResource({db,service,writer,evidenceCurrent,domain,
    (last?followsRelease(sample,observed,last):obs||sample.value.write_sequence==='0'&&sample.value.value===0),'observed_write');
   const control=currentControlSource(db,device);
   const controlRef=ready?ready.value.control_before_ref:control.current.ref;
-  need((!obs||control.current.value.mode==='manual'&&control.current.value.holder)&&control.current.value.pending_operation_id===null&&
+  if(obs){
+   const {mode,holder}=control.current.value;
+   need(authorization.value.requirement.control_mode===mode,'control');
+   if(mode==='automatic'){
+    need(Number(service.schema_revision)>=103&&holder===null&&deviceAutomationCurrent&&
+     deviceExecutionCapabilities.automation.every(feature=>execution.negotiation?.selected_features.includes(feature)),'control');
+    const {registration}=deviceAutomationCurrent(device);
+    need(registration.device_session_id===b.device_session_id&&registration.capability_id===execution.value.action.action_id&&
+     registration.registration_id===execution.catalog.automation_registration?.registration_id,'obs_binding');
+   }else need(mode==='manual'&&holder,'control');
+  }
+  need(control.current.value.pending_operation_id===null&&
    (ready?control.current.value.gate_state==='ready'&&same(control.current.ref,ready.value.control_after_ref):control.current.value.gate_state==='protected')&&
    same(controlRef,authorization.value.requirement.control_state_ref)&&same(control.authority.ref,authorization.value.requirement.control_authority_ref),'control');
   const fenceId=db.prepare('SELECT fence_id FROM execution_initial_fence WHERE binding_id=?').pluck().get(execution.ref.id);

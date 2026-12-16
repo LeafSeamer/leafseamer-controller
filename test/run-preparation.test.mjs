@@ -16,6 +16,7 @@ import {startPeerPairingTransport} from '../dist/peer-pairing-transport.mjs';
 import {migrateStorage} from '../dist/storage.mjs';
 import {authenticated} from './fixtures/extension-auth.mjs';
 import {automationCommandExecutionSource} from '../dist/command-encoding-source.mjs';
+import {commandCapacity,commandPolicyInput} from '../dist/command-record-store.mjs';
 import {readCommandPrincipalAuthorization} from '../dist/command-encoding-store.mjs';
 import {startAuthenticationClock} from '../dist/auth-clock.mjs';
 import {fixture as authenticationFixture} from './auth-clock-fixture.mjs';
@@ -73,20 +74,20 @@ test('最终准入的服务授权从原 RunGrant、配对与批准重建，拒�
  assert.throws(()=>read(source),{code:'execution_encoding_finalization_authorization'});
 });
 
-test('自动命令的设备资格固定原 Ready、参数策略和授权窗口',async t=>{
- const f=await setup(t,97),service=f.store.identity,scope={authority_service_id:service.service_id,database_instance_id:service.database_instance_id};
+for(const obs of [false,true])test((obs?'隔离 OBS':'模拟器')+'自动命令的设备资格固定原 Ready、参数策略和授权窗口',async t=>{
+ const f=await setup(t,obs?103:97),service=f.store.identity,scope={authority_service_id:service.service_id,database_instance_id:service.database_instance_id};
  const clockScope=f.store.authenticationClock.scope,base=authenticationFixture(clockScope);
  const domain={clock_domain_id:'clock_'+'c'.repeat(64),descriptor_digest:'sha256:'+'c'.repeat(64)};
  const fixed=authenticationFixture(clockScope,{source:base.source,descriptor:domain});
  const clock=startAuthenticationClock(fixed.source,f.store.authenticationClock,fixed.provider,{schedule:false});
  t.after(()=>clock.stop());
- const template=JSON.parse(fs.readFileSync(new URL('../dist/simulator-control-capability.json',import.meta.url),'utf8')),action=template.actions[0];
+ const template=JSON.parse(fs.readFileSync(new URL(obs?'../dist/obs-cut-module-capability.json':'../dist/simulator-control-capability.json',import.meta.url),'utf8')),action=template.actions[0];
  const device=id(),binding={...domain,scope,device_id:device,device_session_id:id()},tick=base.source.tick();
  const execution={ref:ref('execution_device',scope,id(),binding),value:{binding,action:{action_id:action.action_id,capability_version:action.capability_version,
   parameters_schema_digest:action.parameters_schema.digest,result_schema_digest:action.result_schema.digest},capability_ref:{id:id(),revision:'1',digest:digest(template)},
   transport_profile_ref:{id:id(),revision:'1',digest:digest('transport')}},catalog:{qualification:{template_digest:digest(template)}},
   negotiation:{selected_features:['automation_origin_binding','run_generation_fence','run_deny_snapshot']},
-  ready:{ref:ref('ready',scope,id(),'ready'),value:{binding,gate_after:{phase:'ready'},selected_tick_ns:String(tick-1n),expires_tick_ns:String(tick+700000000n),
+  ready:{ref:{id:id(),revision:'1',digest:digest('ready')},value:{binding,gate_after:{phase:'ready'},selected_tick_ns:String(tick-1n),expires_tick_ns:String(tick+700000000n),
    eligibility_refs:{control_authority:{id:id(),revision:'1',digest:digest('control')},authorization:{id:id(),revision:'1',digest:digest('authorization')}}}}};
  const origin={authority_service_id:id(),database_instance_id:id()},transcript={id:id(),revision:'1',digest:digest('paired')};
  const verified={target:{device_id:device,action_id:action.action_id,capability_version:action.capability_version},
@@ -99,6 +100,17 @@ test('自动命令的设备资格固定原 Ready、参数策略和授权窗口',
  const control={mode:'automatic',holder:null,pending_change:null,gate_state:'ready',control_epoch:id(),effective_version:'1'};
  const registration={registration_ref:ref('source_registration',scope,id(),'registered action'),registration:{device_session_id:binding.device_session_id,capability_version:action.capability_version},
   bindings:[{kind:'action',content_ref:verified.action_binding_ref,value:{device_id:device,capability_id:action.action_id,parameter_schema_ref:verified.parameter_schema_ref}}]};
+ if(obs){
+  const scene={collection_ref:id(),collection_generation:'1',catalog_revision:'1',binding_revision:'2'};
+  const entries=[id(),id()].map(obs_scene_uuid=>({scene_id:'scene_'+digest(obs_scene_uuid).slice(7),obs_scene_uuid}));
+  registration.registration.scene_refs=entries.map(({scene_id})=>({...scene,scene_id}));
+  verified.parameters={scene_ref:registration.registration.scene_refs[0]};
+  verified.parameters_ref=ref('action_parameters',origin,'first',verified.parameters);
+  execution.catalog.qualification.qualification='fixed_obs_cut_catalog/1';
+  execution.catalog.automation_registration={capability_id:action.action_id};
+  execution.value.transport_profile={format:'leafseamer-obs-cut-transport/1',resource_ref:ref('resource',scope,id(),'obs')};
+  execution.value.primitive_plan={scene_catalog:{...scene,device_id:device,device_session_id:binding.device_session_id,status:'ready',entries}};
+ }
  const core={ref:{id:id(),revision:'1',digest:digest('core')},value:{domain_ref:domain,expires_tick_ns:String(tick+600000000n),service_boot_id:f.store.serviceBootId}};
  const preparedRef={id:id(),revision:'1',digest:digest('final admission')};
  let readyAvailable=true;
@@ -116,6 +128,35 @@ test('自动命令的设备资格固定原 Ready、参数策略和授权窗口',
   assert.deepEqual(selected.original.origin.action_binding_ref,verified.action_binding_ref);
   assert.deepEqual(selected.original.origin.registration_ref,registration.registration_ref);
   assert.equal(selected.original.action_policy.required_completion,'effect_verified');
+  if(obs){
+   const policy=commandPolicyInput({...verified.target,origin:'automation',parameters:verified.parameters,dispatch:{mode:'immediate'},
+    required_completion:'effect_verified',preconditions:[],evidence_timeout_ms:action.evidence_timeout_ms},execution);
+   assert.equal(policy.completion.target_scene_uuid,execution.value.primitive_plan.scene_catalog.entries[0].obs_scene_uuid);
+   assert.equal(digest(policy.completion),selected.original.action_policy.completion_policy_digest);
+   assert.equal(digest(policy.release),selected.original.action_policy.release_policy_digest);
+   assert.equal(policy.release.automatic_resends,false);
+   assert.throws(()=>write(()=>gate.select({...verified,schedule_binding:{}},transcript)),{code:'command_encoding_automation_scene'});
+   assert.throws(()=>write(()=>gate.select({...verified,parameters:{scene_ref:{...verified.parameters.scene_ref,collection_ref:id()}}},transcript)),{code:'command_encoding_automation_scene'});
+   assert.throws(()=>write(()=>gate.select({...verified,principal:{principal_kind:'human'}},transcript)),{code:'command_encoding_automation_origin'});
+   assert.throws(()=>write(()=>gate.select({...verified,grant_ref:{kind:'other'}},transcript)),{code:'command_encoding_automation_origin'});
+   const removed=execution.negotiation.selected_features.pop();
+   assert.throws(()=>write(()=>selected.currentExecution(verified,preparedRef)),{code:'command_encoding_automation_ready'});
+   execution.negotiation.selected_features.push(removed);
+   control.mode='manual';
+   assert.throws(()=>write(()=>selected.currentExecution(verified,preparedRef)),{code:'command_encoding_automation_control'});
+   control.mode='automatic';
+   write(()=>{
+    db.exec('CREATE TEMP TABLE command_admission_source(device_id TEXT,ready_id TEXT); CREATE TEMP TABLE command_resource_claim(command_id TEXT,device_id TEXT)');
+    commandCapacity(db,device,execution);
+    assert.throws(()=>commandCapacity(db,device,{...execution,ready:null}),{code:'command_capacity'});
+    db.prepare('INSERT INTO temp.command_admission_source VALUES(?,?)').run(device,execution.ready.ref.id);
+    assert.throws(()=>commandCapacity(db,device,execution),{code:'command_capacity'});
+    const other={...execution,ready:{ref:{id:id()}}};
+    commandCapacity(db,device,other);
+    db.prepare('INSERT INTO temp.command_resource_claim VALUES(?,?)').run(id(),device);
+    assert.throws(()=>commandCapacity(db,device,other),{code:'command_capacity'});
+   });
+  }
   const window=selected.original.authentication_window;
   assert.equal(window.valid_before_ns,verified.eligible_before_ns);assert.ok(BigInt(window.before_tick_ns)<tick+600000000n);
   assert.deepEqual(write(()=>selected.assertCurrentInTransaction(verified)),selected.original);

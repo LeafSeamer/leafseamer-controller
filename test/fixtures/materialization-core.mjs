@@ -408,10 +408,11 @@ const obsRestart=input.obs_restart;
 const scheduling=input.automation_peer?.verify_armed_target_dispatch?monitorEventLoopDelay({resolution:20}):null;
 scheduling?.enable();
 const omitRetirementRequest=input.mode.endsWith('_reference_restart_missing');
-const automaticReady=input.mode.endsWith('_ready_automatic');
+const obsAutomatic=input.mode==='supervisor_create_module_obs_cut_automatic';
+const automaticReady=input.mode.endsWith('_ready_automatic')||obsAutomatic;
 const manualGateMigration=input.mode.endsWith('_ready_manual_migration');
 const obsCommand=input.mode==='supervisor_create_module_obs_cut_command';
-const obsOpen=input.mode==='supervisor_create_module_obs_cut_open'||obsCommand;
+const obsOpen=input.mode==='supervisor_create_module_obs_cut_open'||obsCommand||obsAutomatic;
 const controlFlow=obsOpen||input.mode==='supervisor_create_module_writable'||input.mode.includes('_control_fence_')||(input.mode.includes('_manual_authority_')||input.mode.includes('_manual_challenge_')||input.mode.includes('_evidence_'))||(input.mode.includes('_evaluator_')||(input.mode.includes('_recovery_')||input.mode.includes('_consumption_')||input.mode.includes('_evidence_')));
 const source=await connectCoreSupervisor({pipe:options['--supervisor-pipe'],channelId:options['--supervisor-channel'],policy,
  timeProviderIntent:options['--time-provider-intent']??null,binding:{descriptor:assignment.clock_domain_descriptor,receipt}});
@@ -718,8 +719,15 @@ try{
                 report({event:'obs-boot-protected',code:error.code,control:manager.sessions.getControl(commandToken,device)});}
               break moduleWork;
             }
-            const opened=await openOrdinaryGate(device,false);
+            const opened=await openOrdinaryGate(device,obsAutomatic);
             report({event:'obs-cut-opened',...opened,state:executionClient.state});
+            if(obsAutomatic){
+              const {control_epoch:epoch,effective_version:version}=opened.control;
+              const bindings=business.workerLaunches.deviceAutomation(device);
+              const denied=await commandHttp('POST','/api/v1/commands',{...commandRequest,action_id:'obs.program_scene.set',
+                parameters:{scene_ref},expected_control:{epoch,version},required_completion:'effect_verified',idempotency_key:crypto.randomUUID()});
+              report({event:'obs-automatic-control',denied:denied.status,scene_refs:bindings.registration.scene_refs});
+            }
             if(obsCommand){
               const route='/api/v1/commands';
               const request={...commandRequest,action_id:'obs.program_scene.set',parameters:{scene_ref},required_completion:'effect_verified',

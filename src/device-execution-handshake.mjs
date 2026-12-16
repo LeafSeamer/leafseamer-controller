@@ -28,11 +28,12 @@ export function selectedHandshake(db,runtime,hello,{referenceConfigured=false}={
  const {base,initial_control,manual,without_reference,automation,reference}=deviceExecutionCapabilities;
  const manualSupported=profile==='memory'&&schema>=47||profile==='obs_cut'&&schema>=101;
  const offered=hello.body.supported_features;
+ const automaticSupported=profile==='memory'&&schema>=79||profile==='obs_cut'&&schema>=103&&automation.every(feature=>offered.includes(feature));
  const referenceSupported=profile==='memory'&&schema>=112&&referenceConfigured&&reference.every(feature=>offered.includes(feature));
  return selectDeviceExecutionFeatures(offered,[...base,
   ...(schema>=31?initial_control:[]),
   ...(manualSupported?[...manual,...(referenceSupported?reference:without_reference)]:[]),
-  ...(schema>=79&&profile==='memory'?automation:[])]);
+  ...(automaticSupported?automation:[])]);
 }
 export function handshakeAck(binding,hello,selected){
  return {ipc_version:deviceExecutionVersion,type:'HELLO_ACK',message_id:crypto.randomUUID(),reply_to:hello.message_id,

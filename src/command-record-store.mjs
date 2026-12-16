@@ -51,7 +51,8 @@ export function commandPolicyInput(value,execution,scheduleBinding=null){
  need(action.completion.supported.includes(value.required_completion),'completion');
  need(value.evidence_timeout_ms>0&&value.evidence_timeout_ms<=action.evidence_timeout_ms,'evidence_timeout');
  if(obs){
-  need(value.origin==='manual'&&execution.catalog.qualification.qualification===obsCutModuleDefinition.qualification,'capability');
+  need(execution.catalog.qualification.qualification===obsCutModuleDefinition.qualification&&
+   (value.origin==='manual'||value.origin==='automation'&&execution.catalog.automation_registration?.capability_id===action.action_id),'capability');
   const catalog=b.primitive_plan.scene_catalog;
   let packet;
   try{packet=encodeObsCutPacket(catalog,b.binding,p);}catch(error){
@@ -73,9 +74,11 @@ export function commandPolicyInput(value,execution,scheduleBinding=null){
    automatic_resends:false,external_resources:[],required:'writer_consumption_and_module_completion',failure:'unresolved'},capacity};
 }
 export function automationActionPolicy(authority,execution){
- const action=template.actions[0];
+ const obs=execution.value.transport_profile?.format==='leafseamer-obs-cut-transport/1';
+ const action=(obs?obsCutModuleDefinition.template:template).actions[0];
+ if(obs)need(!authority.schedule_binding,'reference_time_required');
  need(authority.parameter_schema_ref.digest===execution.value.action.parameters_schema_digest,'parameters_schema');
- const selected={...authority.target,parameters:authority.parameters,preconditions:[],dispatch:{mode:'immediate'},
+ const selected={...authority.target,origin:'automation',parameters:authority.parameters,preconditions:[],dispatch:{mode:'immediate'},
   required_completion:action.completion.default,evidence_timeout_ms:action.evidence_timeout_ms};
  const policies=commandPolicyInput(selected,execution);
  return {required_completion:selected.required_completion,evidence_timeout_ms:selected.evidence_timeout_ms,
@@ -206,7 +209,7 @@ export function storeAutomationCommandRecord(db,{command:initial,adjudication,re
  need(Boolean(acceptedReference)===Boolean(scheduleBinding),'reference_acceptance');
  need(same(basis.binding_ref,execution.ref)&&same(basis.ready_ref,execution.ready.ref)&&same(basis.binding,execution.value.binding)&&
   digest(policies.completion)===basis.action_policy.completion_policy_digest&&digest(policies.release)===basis.action_policy.release_policy_digest,'automation_source');
- commandCapacity(db,value.device_id);
+ commandCapacity(db,value.device_id,execution);
  const {issuer_id,issuer_epoch,principal_id,request_epoch}=identity.key,initialRef=adjudication.command_ref;
  const source={format:'command-admission-source/2',command_id:id,initial_ref:initialRef,
   admission_ref:{id:adjudication.adjudication_id,revision:'1',digest:adjudication.adjudication_digest},binding_ref:basis.binding_ref,binding:basis.binding,ready_ref:basis.ready_ref,
@@ -376,13 +379,15 @@ export function pendingInitialCommands(db,ready,preparedRef=null,retiredIds=[],d
 }
 export function commandCapacity(db,device,execution=null){
  need(db.inTransaction,'writer');
- need(db.prepare('SELECT count(*) FROM ca_request_key').pluck().get()<capacity.max_request_keys&&
-  db.prepare('SELECT count(*) FROM ca_command_initial').pluck().get()<capacity.max_commands&&
+ const limits=execution?.value.transport_profile?.format==='leafseamer-obs-cut-transport/1'?obsCapacity:capacity;
+ need(db.prepare('SELECT count(*) FROM ca_request_key').pluck().get()<limits.max_request_keys&&
+  db.prepare('SELECT count(*) FROM ca_command_initial').pluck().get()<limits.max_commands&&
   db.prepare(Number(db.pragma('user_version',{simple:true}))>=50?
    'SELECT count(*) FROM command_resource_claim c WHERE device_id=? AND NOT EXISTS(SELECT 1 FROM command_lifecycle_head h WHERE h.command_id=c.command_id)':
-   'SELECT count(*) FROM command_resource_claim WHERE device_id=?').pluck().get(device)<capacity.max_queued_per_device,'capacity');
+   'SELECT count(*) FROM command_resource_claim WHERE device_id=?').pluck().get(device)<limits.max_queued_per_device,'capacity');
  // 当前 OBS 就绪确认只预留一次 Cut；后续命令必须持有新的开闸与无占用证据。
- if(execution?.value.transport_profile?.format==='leafseamer-obs-cut-transport/1'){
+ if(limits===obsCapacity){
+  need(typeof execution.ready?.ref?.id==='string'&&execution.ready.ref.id.length>0,'capacity');
   need(!db.prepare('SELECT 1 FROM command_admission_source WHERE device_id=? AND ready_id=? LIMIT 1').pluck().get(device,execution.ready.ref.id),'capacity');
  }
 }

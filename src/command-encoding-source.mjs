@@ -55,6 +55,9 @@ export function automationCommandExecutionSource({db,service,devices,executionCu
   need(registered.registration.device_session_id===value.binding.device_session_id&&action?.value.device_id===target.device_id&&
    action.value.capability_id===target.action_id&&registered.registration.capability_version===target.capability_version&&
    same(action.value.parameter_schema_ref,verified.parameter_schema_ref),'automation_registration');
+  if(value.transport_profile?.format==='leafseamer-obs-cut-transport/1'){
+   need(!schedule&&registered.registration.scene_refs?.some(scene_ref=>same(verified.parameters,{scene_ref})),'automation_scene');
+  }
   const now=coreSource.domain();
   need(same(now.ref,{clock_domain_id:value.binding.clock_domain_id,descriptor_digest:value.binding.descriptor_digest})&&
    BigInt(now.tick)>=BigInt(ready.value.selected_tick_ns)&&BigInt(now.tick)<BigInt(ready.value.expires_tick_ns),'automation_clock');

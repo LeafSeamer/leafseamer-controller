@@ -195,7 +195,7 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     currentContext:currentDeviceContext}):null;
   let initialResourceCurrent,initialResourceRead;
   const initialResources=Number(contextBinding?.service.schema_revision)>=44&&evidenceCurrent?deviceInitialResource({db,service:contextBinding.service,
-    writer,evidenceCurrent,domain:()=>controlBarrier.domain(),attachCurrent:current=>{initialResourceCurrent=current;},attachRead:read=>{initialResourceRead=read;}}):null;
+    writer,evidenceCurrent,deviceAutomationCurrent,domain:()=>controlBarrier.domain(),attachCurrent:current=>{initialResourceCurrent=current;},attachRead:read=>{initialResourceRead=read;}}):null;
   const initialOpening=Number(contextBinding?.service.schema_revision)>=45&&initialResourceCurrent?deviceInitialOpen({db,writer,
     resourceCurrent:initialResourceCurrent,resourceRead:initialResourceRead,domain:()=>controlBarrier.domain(),attach:attachOpeningSource,readClockReference:clockReference?.readFirst}):null;
   const extensionManagement=createExtensionManagement?.((input,permission,recent)=>{
