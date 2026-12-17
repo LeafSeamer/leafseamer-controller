@@ -263,8 +263,9 @@ async function obsBrowserMarker(file){
  }
  return fs.readFileSync(file,'utf8');
 }
+const gateClient=device=>obsTarget&&obsTarget.device===device?obsTarget.execution:executionClient;
 async function prepareOrdinaryGate(device,automatic,token){
- await executionClient.initialFence(device);
+ await gateClient(device).initialFence(device);
  const evaluate=()=>{
   const challenge=manager.sessions.beginDeviceEvaluatorChallenge({request_id:crypto.randomUUID(),policy_ref:evaluator.policy_ref,device_id:device});
   return manager.sessions.completeDeviceEvaluatorChallenge({request_id:crypto.randomUUID(),challenge_ref:{id:challenge.id,revision:challenge.revision,digest:challenge.digest},
@@ -291,9 +292,10 @@ async function openPreparedGate({device,automatic,token,inputs,evaluate,recovery
   request_id:crypto.randomUUID(),expected_state_ref:selected.ref,expected_evidence_ref:evidence.ref});
  const resources=manager.sessions.selectInitialDeviceResources({request_id:crypto.randomUUID(),device_id:device,expected_evidence_ref:renewed.ref});
  const opening=manager.sessions.prepareInitialDeviceOpen({request_id:crypto.randomUUID(),device_id:device,expected_resource_ref:resources.ref});
- const opened=await executionClient.initialOpen(opening.ref,{ready:true});
+ const client=gateClient(device);
+ const opened=await client.initialOpen(opening.ref,{ready:true});
  const control=manager.sessions.getControl(token,device);
- const current=executionClient.currentReady(opened.ready.ref);
+ const current=client.currentReady(opened.ready.ref);
  return {control,selected,recovery,renewed,resources,opening,ready:opened.ready,current};
 }
 async function runOrdinaryGate(device,automatic){
@@ -332,7 +334,7 @@ async function openAutomationTarget(device){
  const prepared=preparedRecoveryTarget??await prepareAutomationTarget(device);
  if(prepared.device!==device)throw Error('automation_target_changed');
  preparedRecoveryTarget=null;
- const value=await openPreparedGate(prepared,key);
+ const value=await openPreparedGate(prepared,obsTarget?.key??key);
  const result={ready_ref:value.ready.ref,control:value.control};
  referenceWithdrawal?.arm();
  report({event:'automation-target-ready',...result,
@@ -384,12 +386,20 @@ if(input.automation_peer){
   openArmTarget:input.automation_peer.arm_target?()=>openAutomationTarget(input.automation_peer.arm_target):null,
   readRecoveryTargetEffect:input.automation_peer.recovery_execute?async()=>
    (await moduleClient.captureBaseline(input.automation_peer.arm_target)).body.value:null,
-  readExecutionState:()=>executionClient.state,
+  readExecutionState:()=>gateClient(input.automation_peer.arm_target).state,
   publishArmedEvent:input.automation_peer.verify_armed_target_dispatch?publishArmedEvent:null});
  report({event:'event-source-published',published:moduleClient.publishedEvents(device)});
  scheduling?.reset();
  await bindingPeer.phase('events');
- if(input.automation_peer.verify_armed_target_ready){await bindingPeer.close();bindingPeer=null;return;}
+ if(input.automation_peer.verify_armed_target_ready){
+  await bindingPeer.close();bindingPeer=null;
+  if(obsTarget){
+   const sample=await obsTarget.module.captureBaseline(obsTarget.device);
+   report({event:'automation-obs-sample',program:sample.body.value.program_scene_uuid});
+   await retireFixtureWorker(obsTarget.intent);
+  }
+  return;
+ }
 }
 await publishSecond();
 const empty=await moduleClient.readEvents(device);await moduleClient.acknowledgeEvents(device,{through_sequence:empty.body.result.batch.through_sequence,batch_digest:empty.body.result.batch_digest});
@@ -500,6 +510,46 @@ const intent={launch_id:workerId,service_id:policy.service_id,supervisor_instanc
   extension_binding:{installation_ref:ref('installation'),approval_ref:ref('approval'),review_ref:ref('review'),role_resolution_ref:ref('role_resolution'),configuration_ref:ref('configuration'),
     ...input.binding,entry_id:input.mode==='supervisor_bad_entry'?'missing':input.materials?'worker':'simulator',permissions_digest:hash('permissions'),...(input.runtime?{installation_ref:input.runtime.approved.record.installation_ref,approval_ref:input.runtime.approved.approval_ref,review_ref:input.runtime.approved.record.review_ref,role_resolution_ref:input.runtime.approved.record.role_resolution_ref,configuration_ref:input.runtime.approved.record.configuration_ref,permissions_digest:input.runtime.approved.record.permissions_digest}:{})}};
 const key={launch_id:intent.launch_id,launch_intent_digest:hash(intent)};
+const obsTarget=input.runtime?.obs_target?{...input.runtime.obs_target}:null;
+const evaluatorDevices=obsTarget?[...intent.object_scope.device_ids,obsTarget.device].sort():intent.object_scope.device_ids;
+async function startObsTarget(){
+ const {device,content,slot_ref,approved,binding,materials}=obsTarget;
+ const {installation_ref,configuration_ref,review_ref,role_resolution_ref,permissions_digest}=approved.record;
+ const token=manager.token();
+ const plan=await manager.sessions.planExtension(token,{request_id:'obs.plan',slot_id:content.slot_id,expected_slot_revision:slot_ref.revision,
+  selection:{kind:'activate',source_installation_ref:null,target_installation_ref:installation_ref,reuse_content_ref:null,configuration_ref}});
+ await manager.sessions.activateExtension(token,{request_id:'obs.activate',slot_id:content.slot_id,expected_slot_revision:slot_ref.revision,
+  target_installation_ref:installation_ref,approval_ref:approved.approval_ref,dependency_plan_ref:plan.plan_ref});
+ const target={...intent,launch_id:'worker.obs',member_id:'worker.obs.member',containment_ref:{...intent.containment_ref,group_id:'worker.obs.group'},
+  object_scope:{kind:'devices',device_ids:[device]},extension_binding:{...binding,installation_ref,approval_ref:approved.approval_ref,
+   configuration_ref,review_ref,role_resolution_ref,permissions_digest,entry_id:'worker'}};
+ const selected={launch_id:target.launch_id,launch_intent_digest:hash(target)};
+ await business.workerLaunches.prepare(Buffer.from(canonicalize(target)));
+ await business.workerLaunches.authorization.register(selected);
+ const held=await source.loadWorkerContent(selected,materials);
+ const {lifetime,...proof}=(await source.prepareWorkerMaterialization(selected)).observation;
+ let runtime=await business.workerLaunches.authorization.create(selected,{load_id:held.load_id,...proof});
+ const until=performance.now()+10000;
+ while(runtime.state==='creating'||runtime.state==='awaiting_bootstrap'){
+  if(performance.now()>=until)throw new Error('obs_target_bootstrap_timeout');
+  await delay(25);runtime=await source.queryLaunch(selected);
+ }
+ await business.workerLaunches.runtime.adopt(selected);
+ const module=await business.workerLaunches.openModule(selected);
+ await module.connectReadOnly(device);
+ const sample=await module.captureBaseline(device),baseline=module.currentBaseline(device);
+ manager.real.refresh();
+ const confirmed=manager.sessions.confirmSceneCatalog(manager.token(['device.read','extension.manage']),manager.auth.csrf,device,
+  {request_id:'obs.confirm.target',expected_catalog_digest:hash(baseline.scene_catalog)});
+ const execution=await business.workerLaunches.openExecution(selected);
+ await module.configureExecution(device);
+ Object.assign(obsTarget,{key:selected,intent:target,module,execution});
+ const initial=sample.body.value.program_scene_uuid,scene=confirmed.entries.find(item=>item.obs_scene_uuid!==initial);
+ const registration=business.workerLaunches.deviceAutomation(device).registration;
+ const scene_ref=registration.scene_refs.find(ref=>ref.scene_id===scene.scene_id);
+ if(!scene_ref)throw Error('obs_target_scene');
+ report({event:'automation-obs-bound',device,initial,target:scene.obs_scene_uuid,scene_ref});
+}
 let activeObsIntent=intent;
 const seal=grant=>{const {authorization_ref,...body}=grant;return {...body,authorization_ref:{...authorization_ref,digest:hash(body)}};};
 const authorization=()=>{const now=clock.tick();return seal({authorization_ref:ref('launch_authorization'),...key,installation_ref:intent.extension_binding.installation_ref,approval_ref:intent.extension_binding.approval_ref,
@@ -520,7 +570,9 @@ if(input.runtime){
  const channel=createInstallationChannel({name:clientConfig.name,peer:captureInstallationPeer(clientConfig.server_pid),server:false});await channel.ready;
  intakeClient=createInstallationClient({channel,channel_id:clientConfig.channel_id});
  const content=input.runtime.content;business.extensionInstallations.bindSource({identity:{host_installation_id:content.receipt.host_installation_id,authority_service_id:content.intake_ref.authority_service_id,database_instance_id:content.intake_ref.database_instance_id},
-  async describeIntake(request){if(request.intake_id!==content.intake_ref.object_id||request.target_authority_service_id!==policy.service_id)throw new Error('fixture_intake_binding');
+  async describeIntake(request){
+   const content=[input.runtime.content,obsTarget?.content].find(item=>item&&item.intake_ref.object_id===request.intake_id);
+   if(!content||request.target_authority_service_id!==policy.service_id)throw new Error('fixture_intake_binding');
    // 实际独立安装IPC查询；回执绑定已封存manifest/inventory的摘要，无须先登记worker。
    const response=await queryIntake(request);if(response.result?.status!=='available'||canonicalize(response.result.receipt)!==canonicalize(content.receipt))throw new Error('fixture_intake_unavailable');
    return {status:'available',content};}});
@@ -529,7 +581,7 @@ if(input.runtime){
  manager=await authenticated({after(){}},{store:business},{native:{source:clock,descriptor:assignment.clock_domain_descriptor},sampleWindowPolicy:'authentication-clock-sample/2'});
  if(needsReference)await collectCommandReference(timeBinding);
  if(input.command_tls)await startCommandHttp(input.command_tls);
- if(input.mode.endsWith('_capabilities')||input.mode.startsWith('supervisor_create_module_obs')){
+ if(obsTarget||input.mode.endsWith('_capabilities')||input.mode.startsWith('supervisor_create_module_obs')){
   const before=manager.sessions.localPermissions(manager.auth);
   manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...new Set([...before.permissions,'device.read'])]});
   commandToken=manager.token(['device.read']);
@@ -538,7 +590,7 @@ if(input.runtime){
   const objectRef=value=>({id:value.id,revision:value.revision,digest:value.digest}),now=manager.real.current();
   const principal=manager.sessions.createServicePrincipal(manager.auth,{request_id:crypto.randomUUID(),display_name:'模拟器评估器身份',purpose:'controller_evaluator'});
   const approved=manager.sessions.approveServicePrincipal(manager.auth,{request_id:crypto.randomUUID(),principal_id:principal.id,expected_revision:principal.revision,
-   audiences:[business.identity.service_id],permissions:['identity.read'],device_ids:intent.object_scope.device_ids,
+   audiences:[business.identity.service_id],permissions:['identity.read'],device_ids:evaluatorDevices,
    not_before_ns:now.lower_ns,expires_ns:String(BigInt(now.upper_ns)+3600000000000n)});
   const staged=manager.sessions.createServiceCredential(manager.auth,{request_id:crypto.randomUUID(),principal_id:principal.id,expected_revision:approved.principal.revision,
    approval_ref:objectRef(approved.approval),expires_ns:String(BigInt(now.upper_ns)+1800000000000n)});
@@ -549,14 +601,14 @@ if(input.runtime){
   report({event:'service-identity-active',principal:approved.principal,credential:active,proof_ref:objectRef(proof)});
   const receiverPolicy=manager.sessions.approveLocalServicePolicy(manager.auth,{request_id:crypto.randomUUID(),principal_id:principal.id,
    subject_ref:objectRef(approved.principal),approval_ref:objectRef(approved.approval),audience:business.identity.service_id,
-   permissions:['identity.read'],device_ids:intent.object_scope.device_ids,not_before_ns:now.lower_ns,expires_ns:approved.approval.expires_ns});
+   permissions:['identity.read'],device_ids:evaluatorDevices,not_before_ns:now.lower_ns,expires_ns:approved.approval.expires_ns});
   const serviceToken=manager.sessions.issueServiceToken({credential_id:active.id,secret:staged.secret,request_id:crypto.randomUUID(),
-   audience:business.identity.service_id,permissions:['identity.read'],device_ids:intent.object_scope.device_ids});
+   audience:business.identity.service_id,permissions:['identity.read'],device_ids:evaluatorDevices});
   const serviceTokenInput={token_id:serviceToken.binding.id,secret:serviceToken.secret};
   const serviceIdentity=manager.sessions.readServiceIdentity(serviceTokenInput),serviceAuthorization=manager.sessions.verifyServiceToken(serviceTokenInput);
   report({event:'service-token-verified',policy:receiverPolicy,binding:serviceToken.binding,principal:serviceIdentity,authorization:serviceAuthorization});
   const evaluatorPolicy=manager.sessions.approveDeviceEvaluatorPolicy(manager.auth,{request_id:crypto.randomUUID(),principal_id:principal.id,
-   subject_ref:objectRef(approved.principal),approval_ref:objectRef(approved.approval),device_ids:intent.object_scope.device_ids,expires_ns:approved.approval.expires_ns});
+   subject_ref:objectRef(approved.principal),approval_ref:objectRef(approved.approval),device_ids:evaluatorDevices,expires_ns:approved.approval.expires_ns});
   evaluator={policy_ref:objectRef(evaluatorPolicy),credential_id:active.id,secret:staged.secret,credential:active,principal:approved.principal,token:serviceTokenInput};
   report({event:'evaluator-policy',policy:evaluatorPolicy});
  }
@@ -794,7 +846,8 @@ try{
         throw new Error('fixture_obs_stale_sample');
       }
       const armTarget=input.automation_peer?.arm_target;
-      if(armTarget){await moduleClient.connectReadOnly(armTarget);await moduleClient.captureBaseline(armTarget);}
+      if(obsTarget)await startObsTarget();
+      else if(armTarget){await moduleClient.connectReadOnly(armTarget);await moduleClient.captureBaseline(armTarget);}
       if(eventCaptureMode){
        const started=await moduleClient.startEvents(device),empty=await moduleClient.readEvents(device);
        await moduleClient.acknowledgeEvents(device,{through_sequence:empty.body.result.batch.through_sequence,batch_digest:empty.body.result.batch_digest});
@@ -831,7 +884,7 @@ try{
         device_ids:input.run_fence.after_retirement?[device]:[device,crypto.randomUUID()]}:null;
       const beforeConfiguration=protectionPlan?await business.workerLaunches.applyRunProtection(protectionPlan):null;
       if(input.mode==='supervisor_create_module_writable'||input.mode.includes('_open_dispatch'))report({event:'execution-configured',first:await moduleClient.configureExecution(device),repeated:await moduleClient.configureExecution(device)});
-      if(armTarget){
+      if(armTarget&&!obsTarget){
         await moduleClient.configureExecution(armTarget);
       }
       if(protectionPlan&&!input.run_fence.after_retirement){
