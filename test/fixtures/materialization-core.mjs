@@ -53,9 +53,10 @@ async function startCommandHttp(material){
   const spki=crypto.createHash('sha256').update(new crypto.X509Certificate(material.cert).publicKey.export({type:'spki',format:'der'})).digest('base64');
   report({event:'gui-endpoint',origin,spki});
  }
- commandHttp=(method,route,value,token=commandToken)=>new Promise((resolve,reject)=>{
+ commandHttp=(method,route,value,token=commandToken,csrf)=>new Promise((resolve,reject)=>{
   const body=value===undefined?null:Buffer.from(JSON.stringify(value));
   const request=https.request(origin+route,{method,ca:material.cert,rejectUnauthorized:true,agent:commandAgent,headers:{Origin:origin,
+   ...(csrf?{'X-CSRF-Token':csrf}:{}),
    ...(token?{Authorization:'Bearer v1.'+token.token_id+'.'+token.secret}:{}),
    'X-LeafSeamer-Contract':contractSelection.contract_id,'X-LeafSeamer-Contract-Digest':contractSelection.contract_digest,
    ...(body?{'Content-Type':'application/json','Content-Length':body.length}:{})}},response=>{
@@ -743,9 +744,19 @@ try{
         };
         const denied=rejected(()=>confirm(request,commandToken)),csrf=rejected(()=>confirm(request,token,'A'.repeat(43))),
           stale=rejected(()=>confirm({...request,expected_catalog_digest:hash('old catalogue')}));
-        const ready=confirm(),replayed=confirm(),conflict=rejected(()=>confirm({...request,request_id:'obs.confirm.other'}));
-        report({event:'obs-scene-confirmed',ready,replayed,denied,csrf,stale,conflict,
-          actor:{principal_id:manager.logged.session.principal_id,session_id:manager.logged.session.session_id},
+        let ready,replayed,actor={principal_id:manager.logged.session.principal_id,session_id:manager.logged.session.session_id};
+        if(input.gui?.obs){
+          const post=(body,credential,csrf)=>commandHttp('POST',route+'/confirm',body,credential,csrf);
+          const target=accepted.scene_catalog.entries.find(entry=>entry.obs_scene_uuid!==second.body.value.program_scene_uuid);
+          report({event:'obs-scene-review',target,denied:(await post(request,commandToken,manager.auth.csrf)).status,
+            csrf:(await post(request,token)).status,
+            stale:(await post({...request,expected_catalog_digest:hash('old catalogue')},token,manager.auth.csrf)).status});
+          const result=JSON.parse(await obsBrowserMarker(input.gui.obs.confirmed));
+          actor=result.actor;ready=result.ready;
+          manager.real.refresh();
+        }else{ready=confirm();replayed=confirm();}
+        const conflict=rejected(()=>confirm({...request,request_id:'obs.confirm.other'}));
+        report({event:'obs-scene-confirmed',ready,replayed,denied,csrf,stale,conflict,actor,
           current:await commandHttp('GET',route)});
         const {collection_ref,collection_generation,catalog_revision,binding_revision}=ready;
         const target=ready.entries.find(entry=>entry.obs_scene_uuid!==second.body.value.program_scene_uuid);

@@ -102,6 +102,9 @@ function failure(error) {
   if (error?.code==='control_capacity') return [429,'CAPACITY_EXCEEDED'];
   if (error?.code?.startsWith('control_')) return [503,'WORKER_NOT_READY'];
   if (error?.code === 'device_read_denied') return [403, 'PERMISSION_DENIED'];
+  if (error?.code === 'obs_scene_confirmation_input') return [422,'INVALID_REQUEST'];
+  if (['obs_scene_confirmation_stale','obs_scene_confirmation_conflict'].includes(error?.code)) return [409,'REVISION_CONFLICT'];
+  if (error?.code === 'obs_scene_confirmation_unavailable') return [503,'WORKER_NOT_READY'];
   if (['device_capabilities_unavailable','device_capabilities_changed'].includes(error?.code)) return [503, 'WORKER_NOT_READY'];
   if (error?.code === 'device_not_found') return [404, 'NOT_FOUND'];
   if (error?.code === 'device_cursor_invalid') return [422, 'INVALID_REQUEST'];
@@ -210,6 +213,12 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
             target_id: record.session_id, revision_floor: record.revision_floor}, issuer_commit_revision: record.revision_floor,
           target_service_ids: record.target_service_ids, state: 'accepted', receipts: [], reason: 'logout', audit_id: record.tx_id}};
         await reply(res, request, 202, null, {data, extraHeaders: [clearCookie], beforeSend() { sessions.confirmLogout(result.operation_ref); }});
+      } else if (operation === 'confirmSceneCatalog') {
+        const proof=tokenInput(req),device=request.parameters.path.device_id;
+        const data=sessions.confirmSceneCatalog(proof,req.headers['x-csrf-token'],device,body);
+        await reply(res,request,200,null,{data,beforeSend(){
+          if(canonical(sessions.getSceneCatalog(proof,device))!==canonical(data))reject('device_capabilities_changed');
+        }});
       } else if (operation === 'listDevices' || operation === 'getControl' || deviceCatalogReads.includes(operation)) {
         const proof = tokenInput(req);
         const view = () => operation === 'listDevices' ? sessions.listDevices(proof, request.parameters.query.cursor) :
@@ -407,6 +416,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
     }
     const pathname = req.url?.split('?')[0];
     const method = routes.get(pathname) ?? (subscriptionItem.test(pathname)?'GET, DELETE':subscriptionReadPath.test(pathname)||/^\/api\/v1\/commands\/[^/]+(?:\/revisions\/[^/]+|\/evidence(?:\/[^/]+\/revisions\/[^/]+)?)?$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/(?:control|capabilities|scene-catalog)$/.test(pathname)||/^\/api\/v1\/control-operations\/[^/]+$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+$/.test(pathname)?'GET':
+      /^\/api\/v1\/devices\/[^/]+\/scene-catalog\/confirm$/.test(pathname)||
       /^\/api\/v1\/devices\/[^/]+\/control\/(acquire|release|transfers)$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+\/(accept|cancel)$/.test(pathname)||pathname==='/api/v1/control-requests/lookup'?'POST':null);
     if (!method) return false;
     if (!method.split(', ').includes(req.method)) { empty(res, 405, {Allow: method}); return true; }
