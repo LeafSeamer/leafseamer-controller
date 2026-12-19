@@ -228,6 +228,11 @@ int wmain(int argc, wchar_t** argv) {
       DWORD written = 0; const char stop[] = "stop\n";
       if (WriteFile(inputWriter.value, stop, 5, &written, nullptr) && written == 5) {
         const ULONGLONG grace = GetTickCount64() + 2000;
+        // 停止受理控制请求后，由监督器收回仍在本代运行的 Worker。
+        if (control) {
+          try { if (!control->retireAtShutdown(journal, grace)) forced = true; }
+          catch (const std::exception&) { forced = true; controlFailure = "worker_retirement_failed"; }
+        }
         while (active(job.value) != 0 || WaitForSingleObject(process.value, 0) != WAIT_OBJECT_0) {
           if (GetTickCount64() >= grace) { forced = true; break; } Sleep(10);
         }

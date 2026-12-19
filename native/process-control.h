@@ -61,6 +61,31 @@ class CoreControl {
     prepare(Operation::reading); DWORD count = 0;
     const BOOL ok = ReadFile(pipe.value, bytes.data(), static_cast<DWORD>(bytes.size()), &count, &io); complete(ok, GetLastError());
   }
+  std::string retireMember(ProcessJournal& journal, const std::string& target, const WorkerStored& stored,
+                           const std::string& containment, const std::string& body, ULONGLONG stopDeadline = 0) {
+    using namespace bootstrap;
+    if (stored.state != "retiring") journal.beginWorkerRetirement(launch, target);
+    const auto process = workers.find(target);
+    if (process != workers.end()) process->second->stop();
+    // 只认可本实例持有的原 Job。普通控制请求保持非阻塞，停机共用核心的退出期限。
+    const auto group = groups.find(target);
+    if (group == groups.end()) return {};
+    while (group->second->counts().ActiveProcesses != 0) {
+      if (!stopDeadline || GetTickCount64() >= stopDeadline) return {};
+      Sleep(10);
+    }
+    const auto observationId = identifier(), evidenceId = identifier(), observed = std::to_string(tick());
+    const auto observation = object({{"format", string("leafseamer-worker-group-observation/1")}, {"observation_id", string(observationId)},
+      {"supervisor_instance_id", string(supervisor)}, {"launch_id", string(target)}, {"launch_intent_digest", string(stored.digest)},
+      {"containment_ref", containment}, {"object_name", group->second->nameJcs}, {"domain_ref", domain}, {"observed_tick_ns", string(observed)},
+      {"active_processes", "0"}, {"total_processes", std::to_string(group->second->counts().TotalProcesses)}, {"kill_on_close", "true"}, {"breakaway_allowed", "false"}});
+    const auto evidence = object({{"evidence_id", string(evidenceId)}, {"service_id", string(service)}, {"old_domain_ref", domain},
+      {"target_scope", string("member_group")}, {"target_member_ids", '[' + string(stored.member) + ']'}, {"containment_ref", containment},
+      {"launch_intake_closed", "true"}, {"os_observation_refs", '[' + string(observationId) + ']'}, {"result", string("confirmed_empty")},
+      {"evaluator_domain_ref", domain}, {"observed_tick_ns", string(observed)}});
+    journal.finishWorkerRetirement(launch, target, evidenceId, observationId, body, observation, evidence);
+    return evidence;
+  }
   std::string respond(const std::string& request, ProcessJournal& journal) {
     using namespace bootstrap;
     sqlite3* raw = nullptr; const auto opened = sqlite3_open(":memory:", &raw);
@@ -360,24 +385,9 @@ class CoreControl {
       else if (stored->state == "retired") { frame["type"] = string("RETIRE_RESULT"); frame["payload"] = stored->retirement; }
       else if (stored->state == "rejected") error("invalid_binding");
       else {
-        if (stored->state != "retiring") journal.beginWorkerRetirement(launch, target);
-        const auto process=workers.find(target);if(process!=workers.end())process->second->stop();
-        // 关闭已持久化；缺少同一实例持有的原Job不能创建替代空组来冒充退出。
-        const auto group = groups.find(target);
-        if (group == groups.end() || group->second->counts().ActiveProcesses!=0) error("indeterminate");
-        else {
-          const auto observationId = identifier(), evidenceId = identifier(), observed = std::to_string(tick());
-          const auto observation = object({{"format", string("leafseamer-worker-group-observation/1")}, {"observation_id", string(observationId)},
-            {"supervisor_instance_id", string(supervisor)}, {"launch_id", string(target)}, {"launch_intent_digest", string(requestedDigest)},
-            {"containment_ref", containment}, {"object_name", group->second->nameJcs}, {"domain_ref", domain}, {"observed_tick_ns", string(observed)},
-            {"active_processes", "0"}, {"total_processes", std::to_string(group->second->counts().TotalProcesses)}, {"kill_on_close", "true"}, {"breakaway_allowed", "false"}});
-          const auto evidence = object({{"evidence_id", string(evidenceId)}, {"service_id", string(service)}, {"old_domain_ref", domain},
-            {"target_scope", string("member_group")}, {"target_member_ids", '[' + string(stored->member) + ']'}, {"containment_ref", containment},
-            {"launch_intake_closed", "true"}, {"os_observation_refs", '[' + string(observationId) + ']'}, {"result", string("confirmed_empty")},
-            {"evaluator_domain_ref", domain}, {"observed_tick_ns", string(observed)}});
-          journal.finishWorkerRetirement(launch, target, evidenceId, observationId, body, observation, evidence);
-          frame["type"] = string("RETIRE_RESULT"); frame["payload"] = evidence;
-        }
+        const auto evidence = retireMember(journal, target, *stored, containment, body);
+        if (evidence.empty()) error("indeterminate");
+        else { frame["type"] = string("RETIRE_RESULT"); frame["payload"] = evidence; }
       }
     } else if (type == "FENCE_PUT") {
       fenceSynchronized = false;
@@ -417,6 +427,21 @@ class CoreControl {
     sequence = next(sequence); return object(frame) + '\n';
   }
 public:
+  bool retireAtShutdown(ProcessJournal& journal, ULONGLONG stopDeadline) {
+    using namespace bootstrap;
+    for (const auto& entry : workers) {
+      const auto& target = entry.first;
+      const auto stored = journal.worker(launch, target);
+      if (!stored || !stored->attempted || GetTickCount64() >= stopDeadline) return false;
+      if (stored->state == "retired") continue;
+      const auto requestedKey = object({{"launch_id", string(target)}, {"launch_intent_digest", string(stored->digest)}});
+      const auto containment = object({{"group_id", string(stored->group)}, {"generation", string(stored->generation)},
+                                       {"backend", string("windows_job")}});
+      const auto body = object({{"key", requestedKey}, {"containment_ref", containment}, {"reason", string("shutdown")}});
+      if (retireMember(journal, target, *stored, containment, body, stopDeadline).empty()) return false;
+    }
+    return true;
+  }
   std::wstring name;
   std::string channel;
   CoreControl(Instance& instance, const bootstrap::Exchange& exchange,runtime::Protected& executableRuntime,std::unique_ptr<installation::Client> installation=nullptr) : owner(instance),protectedRuntime(executableRuntime),coreDomain(exchange.policy,exchange.supervisor,exchange.generation,exchange.descriptor,exchange.domainId,exchange.descriptorDigest),installer(std::move(installation)) {

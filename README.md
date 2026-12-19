@@ -75,6 +75,8 @@ leafseamer-controller supervise --data-dir <绝对数据目录> --host 127.0.0.1
 
 受信启动器可用私有管道运行 `supervise --stdin-control pipe`，通过标准输入发送 `stop` 加换行，或关闭管道。监督器确认本次进程组退出后输出 `process_group_empty`。启动器以该回执核对退出，再启动同一实例的新运行代。
 
+Windows 监督器收到正常停机请求后停止受理新控制请求，并在原有两秒退出窗口内对本代仍持有的 Worker 执行退役。每个 Worker 先在监督日志中标记退役中，再终止所属 Job。只有原 Job 的活动进程数为零才保存 `shutdown` 退役证据。缺少原 Job、证据写入失败或超时均保留异常退出标志。检查本次 `process_group_empty` 时同时核对 `forced`、`control_failed` 和核心退出码。单独的进程组清空回执不能证明设备操作已完成。
+
 独立 Windows x64 启动可选用 Suite 安装服务为本次启动生成的 `windows_installation`。只接受 `binding_file`、`binding_sha256`、`peer_binary`、`peer_sha256`，分别锁定本代绑定文件及安装服务原生通道组件。只允许可信启动器从已核验的 Suite 发行包写入这些绝对路径和原件摘要。启动配置、绑定文件及组件所在目录必须禁止操作员和应用进程改写，放在 GUI 发布目录之外。
 
 启动器收到 `process_contained` 后立即按核心 PID 建立回执查询通道。首次监听前核对全部登记回执，查询失败则本次启动失败。人员通过本机管理入口启动或重建时还会按相同来源复查回执，监督器经独立通道核验物化内容。会话丢失、文件变化或通道失效后停止使用该来源，按受控停机流程重新生成本代绑定。未提供此项时不开放独立实例的扩展管理入口。
