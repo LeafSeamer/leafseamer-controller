@@ -770,7 +770,8 @@ try{
         if(input.gui?.obs){
           const post=(body,credential,csrf)=>commandHttp('POST',route+'/confirm',body,credential,csrf);
           const target=accepted.scene_catalog.entries.find(entry=>entry.obs_scene_uuid!==second.body.value.program_scene_uuid);
-          report({event:'obs-scene-review',target,denied:(await post(request,commandToken,manager.auth.csrf)).status,
+          const original=accepted.scene_catalog.entries.find(entry=>entry.obs_scene_uuid===second.body.value.program_scene_uuid);
+          report({event:'obs-scene-review',target,original,denied:(await post(request,commandToken,manager.auth.csrf)).status,
             csrf:(await post(request,token)).status,
             stale:(await post({...request,expected_catalog_digest:hash('old catalogue')},token,manager.auth.csrf)).status});
           const result=JSON.parse(await obsBrowserMarker(input.gui.obs.confirmed));
@@ -876,9 +877,27 @@ try{
                 const next={...request,idempotency_key:crypto.randomUUID(),parameters:{scene_ref:{...scene_ref,scene_id:original.scene_id}}};
                 const blocked=await commandHttp('POST',route,next);
                 report({event:'obs-cut-protected',blocked,state:executionClient.state});
-                const successor=await openSuccessorGate(device,{checkObsSample:true});
-                report({event:'obs-cut-reopened',...successor,state:executionClient.state});
-                await completeObsCut(next,2);
+                const browser=input.gui?.obs;
+                if(browser){
+                  fs.writeFileSync(browser.ready+'.next.available','available');
+                  await obsBrowserMarker(browser.ready+'.next');
+                  const ref=executionClient.state.ready_devices.find(item=>item.device_id===device)?.ref;
+                  const ready=executionClient.currentReady(ref);
+                  const opening=manager.sessions.lookupInitialDeviceOpen(ready.value.opening_ref);
+                  const resource=manager.sessions.lookupInitialDeviceResources(opening.value.resource_source_ref);
+                  const baseline=moduleClient.currentBaseline(device).sample;
+                  report({event:'obs-cut-reopened',opened:{ready},resource,opening,sample:baseline,state:executionClient.state});
+                  fs.writeFileSync(browser.opened+'.next','ready');
+                  const {body,response}=JSON.parse(await obsBrowserMarker(browser.submitted+'.next'));
+                  assert.deepEqual(body.parameters,next.parameters);
+                  await completeObsCut(body,2,response);
+                  fs.writeFileSync(browser.settled+'.next','settled');
+                  await obsBrowserMarker(browser.checked+'.next');
+                }else{
+                  const successor=await openSuccessorGate(device,{checkObsSample:true});
+                  report({event:'obs-cut-reopened',...successor,state:executionClient.state});
+                  await completeObsCut(next,2);
+                }
                 const sample=await moduleClient.captureBaseline(device);
                 report({event:'obs-cut-final-sample',sample:sample.body.value});
               }

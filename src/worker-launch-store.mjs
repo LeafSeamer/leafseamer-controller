@@ -17,6 +17,7 @@ import {deviceControlBarrier} from './device-control-barrier.mjs';
 import {deviceExecutionJournal,executionJournalHistory} from './device-execution-journal.mjs';
 import {connectDeviceExecution} from './device-execution-client.mjs';
 import {currentDeviceExecutionBinding} from './device-execution-binding.mjs';
+import {retiredCommandHistory} from './command-retired-history.mjs';
 import {readDeviceCapabilities,readDeviceSceneCatalog} from './device-capability-view.mjs';
 import {readDeviceAutomationBindings} from './device-automation-binding.mjs';
 import {currentInitialReady} from './device-initial-ready.mjs';
@@ -318,10 +319,23 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
         async refresh(){await runtime.refreshCurrent(key);verify();},
         async configure(){
           verify();
-          const configured=await module.configureExecution(device);
+          const bound=module.bindExecution(device);
+          const history=()=>db.transaction(()=>{
+            const current=api.commandExecutionCurrent(device);
+            need(same(bound.ref,current.ref),'obs_cut_changed');
+            return retiredCommandHistory(db,current.value.binding);
+          }).immediate();
+          const previous=history();
+          if(previous.latest){
+            // 后继必须使用上一命令释放之后的实测节目场景。资源选择还会复核释放证据和观察值。
+            await module.captureBaseline(device);
+          }else{
+            const configured=await module.configureExecution(device);
+            need(same(configured.ref,bound.ref),'obs_cut_changed');
+          }
           verify();
-          const current=db.transaction(()=>api.commandExecutionCurrent(device)).immediate();
-          need(same(configured.ref,current.ref),'obs_cut_changed');
+          need(history().digest===previous.digest,'obs_cut_changed');
+          return {successor:previous.latest!==null};
         }});
     },
     prepareObsCutPacket(device,parameters){

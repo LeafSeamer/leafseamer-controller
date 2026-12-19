@@ -67,11 +67,12 @@ export function createObsCutPreparation(sessions,resolve){
    }
    await runtime.refresh();
    need(checkHolder().record_digest===expected_control_digest,'conflict');
+   let successor=false;
    if(runtime.configure){
-    await runtime.configure();
+    successor=(await runtime.configure()).successor;
     need(checkHolder().record_digest===expected_control_digest,'conflict');
    }
-   await execution.initialFence(device);
+   if(!successor)await execution.initialFence(device);
    const inputs=sources(),context=sessions.currentManualAuthorizationContext(inputs);
    const recovery=sessions.requestDeviceAuthorizationRecovery(token,{...inputs,request_id,
     expected_state_ref:context.state_ref,expected_context_digest:context.context_digest});
@@ -82,7 +83,7 @@ export function createObsCutPreparation(sessions,resolve){
    await runtime.refresh();
    const renewed=select(sources(),evidence.ref);
    const resources=sessions.selectInitialDeviceResources({request_id:randomUUID(),device_id:device,expected_evidence_ref:renewed.ref});
-   need(resources.value.provider==='fixed_obs_cut_initial/1'&&
+   need(resources.value.provider===(successor?'fixed_obs_cut_successor/1':'fixed_obs_cut_initial/1')&&
     resources.value.inventory.obs_cut_observation.scene_catalog_digest===expected_catalog_digest,'conflict');
    const opening=sessions.prepareInitialDeviceOpen({request_id:randomUUID(),device_id:device,expected_resource_ref:resources.ref});
    checkHolder();
