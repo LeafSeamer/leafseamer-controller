@@ -18,6 +18,7 @@ import {authenticated} from './extension-auth.mjs';
 import {createAuthenticationHttp} from '../../dist/auth-http.mjs';
 import {supervisedObsCutRuntime} from '../../dist/obs-cut-preparation.mjs';
 import {pinObsEvaluators} from '../../dist/trusted-pairing-profile.mjs';
+import {createLocalExtensionManagement,localExtensionPath} from '../../dist/local-extension-management.mjs';
 import {contractSelection} from '../../dist/sdk/index.mjs';
 import {automationPeer} from './automation-peer.mjs';
 import {referenceBundleAuthority} from './reference-bundle-authority.mjs';
@@ -34,7 +35,32 @@ let firstManualChallenge=null,initialResource=null,initialResourceRequest=null,i
 let commandServer=null,commandHttp=null,commandAgent=null,guiTimer=null,automationRegistration=null,bindingPeer=null;
 let commandGui=null,configurePublicationGui=null;
 let changeFixtureControl=null;
-let withdrawEvaluator;
+let withdrawEvaluator,obsActivation;
+async function rebuildExpiredObs(device,browser){
+ const request={activation_ref:obsActivation,launch_id:crypto.randomUUID(),
+  containment_ref:{...intent.containment_ref,group_id:'group_'+crypto.randomBytes(32).toString('hex')}};
+ const start=()=>commandHttp('POST',localExtensionPath,{operation:'start',request},null,manager.auth.csrf);
+ const denied=await start();
+ if(denied.status===200)throw new Error('obs_rebuild_retirement_missing');
+ await changeFixtureControl(device,'releaseControl','obs.expired.release');
+ await changeFixtureControl(device,'acquireControl','obs.expired.acquire');
+ await source.refreshCoreObservation();manager.real.refresh();
+ const result=await start();
+ if(result.status!==200)throw new Error('obs_rebuild_start_'+result.status+'_'+result.body.error);
+ activeObsIntent=result.body.binding.binding.launch_intent;
+ const session=business.workerLaunches.obsCutSession(device);
+ executionClient=session.execution;
+ const catalog=manager.sessions.getSceneCatalog(commandToken,device);
+ assert.equal(catalog.status,'unconfirmed');
+ report({event:'obs-rebuilt',denied:denied.status,catalog,state:executionClient.state});
+ fs.writeFileSync(browser.ready+'.rebuilt','available');
+ await obsBrowserMarker(browser.checked+'.rebuilt');
+ const ready=executionClient.state.ready_devices.find(value=>value.device_id===device);
+ const current=executionClient.currentReady(ready.ref);
+ const opening=manager.sessions.lookupInitialDeviceOpen(current.value.opening_ref);
+ const resource=manager.sessions.lookupInitialDeviceResources(opening.value.resource_source_ref);
+ report({event:'obs-rebuilt-ready',ready:current,resource});
+}
 function browserObsRuntime(){
  const device_id=intent.object_scope.device_ids[0],{service_id,database_instance_id}=business.identity;
  const {policy_ref,credential_id,secret}=evaluator;
@@ -65,7 +91,16 @@ async function startCommandHttp(material){
   getCommand(...args){try{return manager.sessions.getCommand(...args);}catch(error){report({event:'http-command-error',stage:'read',code:error.code,message:error.message,cause:error.cause?.code});throw error;}},
   confirmCommandResult(...args){try{return manager.sessions.confirmCommandResult(...args);}
    catch(error){report({event:'http-command-error',stage:'confirm',code:error.code,cause:error.cause?.code});throw error;}}};
- handler=createAuthenticationHttp({serviceId:business.identity.service_id,databaseInstanceId:business.identity.database_instance_id,
+ const localStart=input.gui?.obs?.rebuild?createLocalExtensionManagement({sessions,workerLaunches:business.workerLaunches,
+  assertCurrent:()=>source.assertCurrent(),windows:{supervision:source,resolveRoot(ref){
+   assert.deepEqual(ref,input.runtime.content.intake_ref);
+   return {path:input.materials.root_path,root_identity:input.materials.root_identity};
+  }}}):null;
+ const localExtension=localStart?async(...args)=>{
+  try{return await localStart(...args);}
+  catch(error){report({event:'obs-start-denied',code:error.code,cause:error.cause?.code});throw error;}
+ }:null;
+ handler=createAuthenticationHttp({serviceId:business.identity.service_id,databaseInstanceId:business.identity.database_instance_id,localExtension,
   obsCutRuntime:input.gui?.obs?browserObsRuntime():null,
   serviceBootId:receipt.member_boot_id,sessions,origin,localAccounts:input.gui?.transfer===true,onFailure:value=>report({event:'http-handler-failure',...value})});
  if(input.gui)commandGui=loadGuiAssets(input.gui.directory,business.identity,origin);
@@ -75,9 +110,11 @@ async function startCommandHttp(material){
   report({event:'gui-endpoint',origin,spki});
  }
  commandHttp=(method,route,value,token=commandToken,csrf)=>new Promise((resolve,reject)=>{
-  const body=value===undefined?null:Buffer.from(JSON.stringify(value));
+  const local=route===localExtensionPath;
+  const body=value===undefined?null:Buffer.from(local?canonicalize(value):JSON.stringify(value));
   const request=https.request(origin+route,{method,ca:material.cert,rejectUnauthorized:true,agent:commandAgent,headers:{Origin:origin,
    ...(csrf?{'X-CSRF-Token':csrf}:{}),
+   ...(local?{Cookie:'leafseamer_session=v1.'+manager.auth.credential_id+'.'+manager.auth.secret}:{}),
    ...(token?{Authorization:'Bearer v1.'+token.token_id+'.'+token.secret}:{}),
    'X-LeafSeamer-Contract':contractSelection.contract_id,'X-LeafSeamer-Contract-Digest':contractSelection.contract_digest,
    ...(body?{'Content-Type':'application/json','Content-Length':body.length}:{})}},response=>{
@@ -639,11 +676,12 @@ if(input.runtime){
   const armTarget=input.automation_peer?.arm_target;
   const permissions=['control.read','control.acquire','device.command','device.recover','command.read','command.evidence.read','command.cancel','request.create',...(automaticReady||armTarget||input.obs_resume||input.obs_export_restart||obsRestart||input.mode.endsWith('_successor_control')||input.mode.includes('_control_queued')||input.mode.endsWith('_control_unresolved')?['control.release']:[])];
   if(obsOpen)permissions.push('device.read');
+  if(input.gui?.obs?.rebuild)permissions.push('control.release');
   const browserPermissions=input.gui?['device.read',...(input.gui.control?['control.transfer']:[])]:[];
   const before=manager.sessions.localPermissions(manager.auth);manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...new Set([...before.permissions,...permissions,...browserPermissions])]});
   commandToken=manager.token(permissions);const device=intent.object_scope.device_ids[0],{contractSelection:selection}=await import('../../dist/sdk/index.mjs');
   const context=manager.sessions.createRequestContext(commandToken,{audience:business.identity.service_id,
-   operations:automaticReady||armTarget||input.obs_resume||obsRestart?['acquireControl','releaseControl','submitCommand']:['acquireControl','submitCommand'],selection,ttl_ms:60000,max_unique_requests:8});
+   operations:automaticReady||armTarget||input.obs_resume||obsRestart||input.gui?.obs?.rebuild?['acquireControl','releaseControl','submitCommand']:['acquireControl','submitCommand'],selection,ttl_ms:60000,max_unique_requests:8});
   async function change(selected,method,key){
    const original=manager.sessions.getControl(commandToken,selected);
    const accepted=await manager.sessions.changeControl(commandToken,method,{device_id:selected},{context_id:context.context_id,idempotency_key:key,
@@ -710,6 +748,7 @@ if(input.runtime){
   await manager.sessions.getCurrentExtensionPlan(token,plan.plan_ref);report({event:'plan-created',plan});
   const activation=await manager.sessions.activateExtension(token,{request_id:'runtime.activate',slot_id:content.slot_id,expected_slot_revision:input.runtime.slot_ref.revision,
    target_installation_ref:input.runtime.approved.record.installation_ref,approval_ref:input.runtime.approved.approval_ref,dependency_plan_ref:plan.plan_ref});report({event:'activation-accepted',activation});
+  obsActivation=activation.operation_ref;
   await business.workerLaunches.prepare(Buffer.from(canonicalize(intent)));
   try{await manager.sessions.getCurrentExtensionPlan(token,plan.plan_ref);report({event:'plan-invalidated',code:'unexpected_success'});}
   catch(error){report({event:'plan-invalidated',code:error.code});}
@@ -856,6 +895,7 @@ try{
                   manager.real.refresh();
                   report({event:'obs-ready-expired',state:executionClient.state,tick:String(clock.tick()),
                     control:manager.sessions.getControl(commandToken,device)});
+                  if(input.gui.obs.rebuild)await rebuildExpiredObs(device,input.gui.obs);
                 }else{
                 const {body,response}=JSON.parse(await obsBrowserMarker(input.gui.obs.submitted));
                 if(canonicalize(body.parameters)!==canonicalize(request.parameters))throw new Error('fixture_obs_browser_target');

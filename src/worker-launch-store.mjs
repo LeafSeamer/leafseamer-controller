@@ -1,6 +1,8 @@
 import {sqliteRows} from './sqlite-rows.mjs';
 import {cacheVerifiedDocument} from './verified-document-cache.mjs';
 import crypto from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+import {pinLaunchContent} from './launch-content.mjs';
 import {workerDependencies,currentWorkerDependencies} from './worker-dependencies.mjs';
 import {workerRuntimeStore} from './worker-runtime-store.mjs';
 import {workerAuthorizationStore} from './worker-authorization-store.mjs';
@@ -182,17 +184,23 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
   const starting=new Set();
   const managedEventLaunches=new Set();
   const api=Object.freeze({runtime,authorization,controlBarrier,eventScopes,
-    async startLinux(input,assertOperator=()=>{}){
-      available();need(process.platform==='linux'&&Number(service.schema_revision)>=109&&extensionSource?.acceptedActivation,'worker_launch_linux_unavailable');
+    startLinux(input,assertOperator=()=>{}){
+      return api.startManaged(input,assertOperator);
+    },
+    async startManaged(input,assertOperator,windows=null){
+      available();
+      need(typeof assertOperator==='function'&&extensionSource?.acceptedActivation&&(windows?
+        process.platform==='win32'&&Number(service.schema_revision)>=106&&typeof windows.resolveRoot==='function'&&windows.supervision:
+        process.platform==='linux'&&Number(service.schema_revision)>=109),'worker_launch_host_unavailable');
       need(input&&Object.keys(input).sort().join(',')==='activation_ref,containment_ref,launch_id'&&
         typeof input.launch_id==='string'&&uuid.test(input.launch_id),'worker_launch_linux_input');
       const {activation_ref,containment_ref,launch_id}=structuredClone(input);
       need(containment_ref&&Object.keys(containment_ref).sort().join(',')==='backend,generation,group_id'&&
-        containment_ref.backend==='linux_cgroup_v2'&&typeof containment_ref.group_id==='string'&&
+        containment_ref.backend===(windows?'windows_job':'linux_cgroup_v2')&&typeof containment_ref.group_id==='string'&&
         /^group_[0-9a-f]{64}$(?![\s\S])/.test(containment_ref.group_id),'worker_launch_linux_input');
       need(starting.size<4&&!starting.has(launch_id),'worker_launch_linux_busy');
       starting.add(launch_id);
-      let selected,ownsStart=false;
+      let selected,ownsStart=false,pin;
       try{
         assertOperator();
         const {intent,events,execution,obsCut}=db.transaction(()=>{
@@ -214,6 +222,7 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
             obsCut:obsDefinitionForEntry(content,entries[0])===obsCutModuleDefinition,
             execution:content.manifest.api_versions.includes('leafseamer-device-primitives/1')};
         }).immediate();
+        if(windows)need(obsCut&&execution&&!events&&intent.object_scope.device_ids.length===1,'worker_launch_obs_scope');
         const prepared=await api.prepare(Buffer.from(canonicalize(intent)));
         selected={launch_id,launch_intent_digest:prepared.ref.digest};
         const result=()=>{
@@ -226,9 +235,32 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
         ownsStart=true;
         assertOperator();
         await authorization.register(selected);
-        const proof=await authorization.prepareLinuxContent(selected);
+        let proof;
+        if(windows){
+          // 安装根由受保护宿主选择。模块、策略和文件清单只取当前已批准的安装原件。
+          const {content}=db.transaction(()=>extensionSource.current(intent)).immediate();
+          const root=await windows.resolveRoot(structuredClone(content.intake_ref));
+          assertOperator();
+          pin=await pinLaunchContent(root.path,content.inventory,root.root_identity);
+          assertOperator();
+          const loaded=await windows.supervision.loadWorkerContent(selected,{format:'leafseamer-worker-load/1',
+            root_path:root.path,root_identity:pin.rootIdentity,manifest:content.manifest,inventory:content.inventory});
+          await pin.verify();
+          const {lifetime,...observation}=(await windows.supervision.prepareWorkerMaterialization(selected)).observation;
+          pin.assertHeld();
+          proof={load_id:loaded.load_id,...observation};
+        }else proof=await authorization.prepareLinuxContent(selected);
         assertOperator();
-        await authorization.create(selected,proof,assertOperator);
+        let created=await authorization.create(selected,proof,assertOperator);
+        if(windows){
+          const until=performance.now()+10000;
+          while(created.state==='creating'||created.state==='awaiting_bootstrap'){
+            need(performance.now()<until,'worker_launch_bootstrap_timeout');
+            await delay(25);assertOperator();pin.assertHeld();
+            created=await windows.supervision.queryLaunch(selected);
+          }
+          assertOperator();pin.assertHeld();
+        }
         await runtime.adopt(selected);
         const module=await api.openModule(selected,{events});
         for(const device of intent.object_scope.device_ids){await module.connectReadOnly(device);await module.captureBaseline(device);}
@@ -247,7 +279,7 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
           try{await authorization.deny(selected);}finally{runtime.invalidate(selected);}
         }
         throw error;
-      }finally{starting.delete(launch_id);}
+      }finally{starting.delete(launch_id);await pin?.close();}
     },
     captureDeviceBaseline(value,device){
       available();const selected=key(value);runtime.current(selected);

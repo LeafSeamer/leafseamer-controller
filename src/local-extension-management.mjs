@@ -3,7 +3,7 @@ import {IdentityError} from './identity-crypto.mjs';
 export const localExtensionPath='/auth/local-extension/v1';
 export const localExtensionOperations=Object.freeze(['approve','plan','activate','enable','lookup-plan','lookup-activation','start']);
 
-export function createLocalExtensionManagement({sessions,workerLaunches,assertCurrent}){
+export function createLocalExtensionManagement({sessions,workerLaunches,assertCurrent,windows=null}){
   const management=sessions.localExtensionManagement;
   const actions={approve:management.approve,plan:management.plan,activate:management.activate,enable:management.enable,
     'lookup-plan':(auth,request)=>lookup(management.lookupPlan,auth,request),
@@ -18,12 +18,13 @@ export function createLocalExtensionManagement({sessions,workerLaunches,assertCu
     assertCurrent();
     if(operation==='start'){
       const proof=management.assertStart(auth);
-      return workerLaunches.startLinux(request,()=>{
+      const check=()=>{
         assertCurrent();
         const current=management.assertStart(auth);
         if(current.authorization_digest!==proof.authorization_digest)
           throw new IdentityError('extension_management_denied');
-      });
+      };
+      return windows?workerLaunches.startManaged(request,check,windows):workerLaunches.startLinux(request,check);
     }
     if(!Object.hasOwn(actions,operation))throw new IdentityError('extension_management_input');
     const result=await actions[operation](auth,request);

@@ -18,6 +18,14 @@ product15 通过 `POST /api/v1/devices/{device_id}/scene-catalog/prepare-cut` �
 
 同一受监督会话内连续手动切换时，每次都要重新准备。服务核对前次结算、占用释放和编码清理，在同一绑定下重新读取节目场景，核对读回值与前次成功目标一致，并重取人员和评估器依据。缺少清理证明、场景被外部改变或会话已失效时，不能用前次就绪记录继续操作。
 
+### 准备过期后的本机重建
+
+1. 先查回既有命令。未决结果和设备占用必须按原命令处置。确认无占用后，操作员释放并重新取得手动控制。Controller 核对旧执行会话终止和监督器确认的旧出口退役证据。单纯等待超时不能代替这一步。
+2. 具有 `extension.manage` 的管理员在本机近期登录，使用 `extension-admin` 的 `start` 操作。沿用原 `activation_ref`，分配新 UUID `launch_id` 和新的 `containment_ref.group_id`（`group_` 加 64 位小写十六进制），保持同一监督代的 `generation` 和 `backend`。若旧出口仍在使用或退役证明不足，停止操作并核对监督状态。
+3. 新进程以关闭状态建立连接。人员重新读取并确认新目录，再选择场景、准备并点击切换。旧场景引用和旧就绪结果不得复用。
+
+Windows 独立宿主用 `windows_job`，需数据库版本至少 106。受信宿主在 `startController` 中提供 `extensionInstallationSource`，除既有安装身份和 `describeIntake` 外，还要实现 `resolveWorkerRoot(intake_ref)`，返回已核验的 `path` 和 `root_identity`。服务使用当前批准的清单、库存和原生文件锁核对内容。只有回环 HTTPS 管理入口接收启动请求。管理员不能传入文件路径。未提供安装来源的独立命令行不开放此入口。Linux 沿用既有安装服务和 `linux_cgroup_v2`。
+
 总体设计、已确认决策、待落实事项和路线图统一维护于 [LeafSeamer Suite](https://github.com/LeafSeamer/leafseamer-suite)。当前分支为 `main`，按已确认的依赖顺序实施；首期完整功能和设备验收要求保持不变。
 
 ## 开发运行

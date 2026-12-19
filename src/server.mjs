@@ -82,7 +82,9 @@ export async function startController({dataDir, host = '127.0.0.1', port = 0, tl
         installationSource=result.extensionInstallationSource;
       }
       if(installationSource!==null){
-        if(process.platform!=='linux'||Number(storage.identity.schema_revision)<109||typeof supervision?.openWorkerChannel!=='function')
+        const windows=process.platform==='win32'&&standalone&&Number(storage.identity.schema_revision)>=106&&
+          typeof installationSource.resolveWorkerRoot==='function';
+        if(!windows&&(process.platform!=='linux'||Number(storage.identity.schema_revision)<109||typeof supervision?.openWorkerChannel!=='function'))
           throw new Error('worker_launch_linux_unavailable');
         storage.extensionInstallations.bindSource(installationSource);
       }
@@ -185,7 +187,12 @@ export async function startController({dataDir, host = '127.0.0.1', port = 0, tl
       serviceBootId: storage.serviceBootId, sessions};
     if(obsEvaluators!==null)obsCutRuntime=supervisedObsCutRuntime({sessions,workerLaunches:storage.workerLaunches,
       supervision,authentication,obsEvaluators});
+    const windowsManagement=process.platform==='win32'&&standalone&&installationSource&&sessions?.localExtensionManagement?
+      createLocalExtensionManagement({sessions,workerLaunches:storage.workerLaunches,
+        windows:{supervision,resolveRoot:reference=>installationSource.resolveWorkerRoot(reference)},
+        assertCurrent(){if(closing)throw new Error('controller_closing');assertRuntimeCurrent();}}):null;
     const authenticationHttp = createAuthenticationHttp({...authenticationScope, origin: tls?.origin ?? null, obsCutRuntime,
+      localExtension:windowsManagement,
       localAccounts: !composePairing && (standalone || localPairingManagement),
       localPairing: localPairingManagement && !composePairing ? managePairing : null});
     const options = {maxHeaderSize: 16384, requestTimeout: 5000, headersTimeout: 5000, keepAliveTimeout: 1000};
