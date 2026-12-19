@@ -90,6 +90,7 @@ for(const name of ['obs-discovery.mjs','obs-cut-packet.mjs','obs-device-module.m
 for(const name of ['device-module-channel.mjs','device-module-client.mjs','device-module-host.mjs','device-module-store.mjs','device-module.sql','device-catalog.sql','device-control.sql','device-control-value.mjs','device-control-repository.mjs','device-control-store.mjs','device-control-barrier.mjs','device-catalog-store.mjs','simulator-module.mjs','simulator-policy.json'])files.push([name,await fs.readFile(path.join(root,'src',name))]);
 files.push(['materialized-content.mjs', await fs.readFile(path.join(root, 'src/materialized-content.mjs'))]);
 files.push(['auth-http.mjs', await fs.readFile(path.join(root, 'src/auth-http.mjs'))]);
+files.push(['obs-cut-preparation.mjs', await fs.readFile(path.join(root, 'src/obs-cut-preparation.mjs'))]);
 files.push(['gui-assets.mjs', await fs.readFile(path.join(root, 'src/gui-assets.mjs'))]);
 for (const name of ['local-permission-store.mjs', 'local-permission.sql']) files.push([name, await fs.readFile(path.join(root, 'src', name))]);
 for (const name of ['device-registry-store.mjs', 'device-registry.sql', 'command-admission-store.mjs', 'request-context-store.mjs', 'command-admission.sql', 'request-context.sql']) files.push([name, await fs.readFile(path.join(root, 'src', name))]);

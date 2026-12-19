@@ -46,6 +46,14 @@ async function startCommandHttp(material){
   confirmCommandResult(...args){try{return manager.sessions.confirmCommandResult(...args);}
    catch(error){report({event:'http-command-error',stage:'confirm',code:error.code,cause:error.cause?.code});throw error;}}};
  handler=createAuthenticationHttp({serviceId:business.identity.service_id,databaseInstanceId:business.identity.database_instance_id,
+  obsCutRuntime:input.gui?.obs?device=>{
+   if(device!==intent.object_scope.device_ids[0]||!executionClient)return null;
+   return {execution:executionClient,evaluator,tick:()=>clock.tick(),async refresh(){
+    await business.workerLaunches.runtime.refreshCurrent(key);
+    await source.refreshCoreObservation();
+    manager.real.refresh();
+   }};
+  }:null,
   serviceBootId:receipt.member_boot_id,sessions,origin,localAccounts:input.gui?.transfer===true,onFailure:value=>report({event:'http-handler-failure',...value})});
  if(input.gui)commandGui=loadGuiAssets(input.gui.directory,business.identity,origin);
  if(input.automation_peer?.publication_gui)configurePublicationGui=directory=>{commandGui=loadGuiAssets(directory,business.identity,origin);};
@@ -772,7 +780,10 @@ try{
             capabilities:await commandHttp('GET','/api/v1/devices/'+device+'/capabilities')});
           if(obsOpen){
             if(obsCommand)await commandHttp('GET','/api/v1/commands/00000000-0000-4000-8000-000000000001');
-            if(input.gui?.obs)await obsBrowserMarker(input.gui.obs.ready);
+            if(input.gui?.obs){
+              fs.writeFileSync(input.gui.obs.ready+'.available','available');
+              await obsBrowserMarker(input.gui.obs.ready);
+            }
             await business.workerLaunches.runtime.refreshCurrent(key);
             await source.refreshCoreObservation();
             manager.real.refresh();
@@ -782,7 +793,16 @@ try{
                 report({event:'obs-boot-protected',code:error.code,control:manager.sessions.getControl(commandToken,device)});}
               break moduleWork;
             }
-            const opened=await openOrdinaryGate(device,obsAutomatic);
+            // 浏览器路径只读回其真实准备结果，不代为开闸。
+            let opened;
+            if(input.gui?.obs){
+              const ref=executionClient.state.ready_devices.find(item=>item.device_id===device)?.ref;
+              if(!ref)throw Error('obs_browser_ready_missing');
+              const current=executionClient.currentReady(ref);
+              const opening=manager.sessions.lookupInitialDeviceOpen(current.value.opening_ref);
+              const resources=manager.sessions.lookupInitialDeviceResources(opening.value.resource_source_ref);
+              opened={ready:current,current,opening,resources,control:manager.sessions.getControl(commandToken,device)};
+            }else opened=await openOrdinaryGate(device,obsAutomatic);
             report({event:'obs-cut-opened',...opened,state:executionClient.state});
             if(obsAutomatic){
               const {control_epoch:epoch,effective_version:version}=opened.control;
@@ -804,6 +824,14 @@ try{
               }
               if(input.gui?.obs){
                 fs.writeFileSync(input.gui.obs.opened,'ready');
+                if(input.gui.obs.expiry){
+                  await obsBrowserMarker(input.gui.obs.checked);
+                  const end=performance.now()+8000;
+                  while(executionClient.state.phase!=='closed'&&performance.now()<end)await delay(30);
+                  manager.real.refresh();
+                  report({event:'obs-ready-expired',state:executionClient.state,tick:String(clock.tick()),
+                    control:manager.sessions.getControl(commandToken,device)});
+                }else{
                 const {body,response}=JSON.parse(await obsBrowserMarker(input.gui.obs.submitted));
                 if(canonicalize(body.parameters)!==canonicalize(request.parameters))throw new Error('fixture_obs_browser_target');
                 if(input.gui.obs.recovery){
@@ -813,12 +841,13 @@ try{
                 }else await completeObsCut(body,1,response);
                 fs.writeFileSync(input.gui.obs.settled,'settled');
                 await obsBrowserMarker(input.gui.obs.checked);
+                }
               }else if(input.obs_interruption){
                 const original=await observeInterruptedObsCut(request);
                 if(input.obs_resume)await resumeObsOnNewWorker(device,request,original);
               }
               else await completeObsCut(request,1);
-              if(!input.obs_interruption&&!input.gui?.obs?.recovery){
+              if(!input.obs_interruption&&!input.gui?.obs?.recovery&&!input.gui?.obs?.expiry){
                 const original=ready.entries.find(entry=>entry.obs_scene_uuid===second.body.value.program_scene_uuid);
                 const next={...request,idempotency_key:crypto.randomUUID(),parameters:{scene_ref:{...scene_ref,scene_id:original.scene_id}}};
                 const blocked=await commandHttp('POST',route,next);

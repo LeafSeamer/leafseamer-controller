@@ -306,6 +306,15 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     currentInitialDeviceOpen(reference){if(!initialOpening)fail('initial_open_unavailable');return initialOpening.current(reference);},
     lookupInitialDeviceOpen(reference){if(!initialOpening)fail('initial_open_unavailable');return initialOpening.lookup(reference);},
     verifyTokenCsrf(input,csrf){return deliver(writer(()=>tokenWithCsrf(input,csrf)));},
+    authorizeObsCutPreparation(input,csrf){
+      return deliver(writer(()=>{
+        const proof=tokenWithCsrf(input,csrf);if(proof.denied)return proof;
+        const recent=db.prepare('SELECT recent_before_ns FROM auth_session WHERE session_id=?').pluck().get(proof.session_id);
+        if(proof.principal_kind!=='human'||!['device.read','control.read','device.recover','device.command'].every(p=>proof.permissions.includes(p))||
+          !recent||time().upper>=BigInt(recent))fail('obs_prepare_permission');
+        return proof;
+      }));
+    },
     changeControl(input,method,parameters,request){if(!controls)fail('control_unavailable');return controls.invoke(input,method,parameters,request);},
     getControlOperation(input,id){if(!controls)fail('control_unavailable');return controls.getOperation(input,id);},
     getTransfer(input,device,id){if(!controls)fail('control_unavailable');return controls.getTransfer(input,device,id);},

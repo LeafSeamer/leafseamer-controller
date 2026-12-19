@@ -4,6 +4,7 @@ import {createHttpAdapter,WireError} from './sdk/http.mjs';
 import {profile} from './sdk/runtime/panel-wire/decoder.mjs';
 import {contractSelection as selection} from './sdk/index.mjs';
 import {canonical} from './auth-clock-value.mjs';
+import {createObsCutPreparation} from './obs-cut-preparation.mjs';
 import {pairingFields, pairingUuid} from './peer-pairing-value.mjs';
 import {localAccountPath, localAccountOperations, localPairingLimit, localPairingOperations, localPairingPath, loopbackHost} from './local-pairing-admin.mjs';
 import {localExtensionOperations,localExtensionPath} from './local-extension-management.mjs';
@@ -102,6 +103,9 @@ function failure(error) {
   if (error?.code==='control_capacity') return [429,'CAPACITY_EXCEEDED'];
   if (error?.code?.startsWith('control_')) return [503,'WORKER_NOT_READY'];
   if (error?.code === 'device_read_denied') return [403, 'PERMISSION_DENIED'];
+  if (['obs_prepare_permission','device_recovery_permission','device_recovery_recent_required'].includes(error?.code))return [403,'PERMISSION_DENIED'];
+  if (['obs_prepare_conflict','obs_prepare_expired','device_recovery_conflict'].includes(error?.code))return [409,'REVISION_CONFLICT'];
+  if (error?.code === 'obs_prepare_unavailable')return [503,'WORKER_NOT_READY'];
   if (error?.code === 'obs_scene_confirmation_input') return [422,'INVALID_REQUEST'];
   if (['obs_scene_confirmation_stale','obs_scene_confirmation_conflict'].includes(error?.code)) return [409,'REVISION_CONFLICT'];
   if (error?.code === 'obs_scene_confirmation_unavailable') return [503,'WORKER_NOT_READY'];
@@ -135,7 +139,8 @@ function subscriptionFailure(error) {
 }
 
 // origin与sessions只能由可信本地启动装配。代理身份头不能开启认证入口。
-export function createAuthenticationHttp({serviceId, databaseInstanceId, serviceBootId, sessions = null, origin = null, onFailure = null, localPairing = null, localExtension = null, localAccounts = false}) {
+export function createAuthenticationHttp({serviceId, databaseInstanceId, serviceBootId, sessions = null, origin = null, onFailure = null, localPairing = null, localExtension = null, localAccounts = false, obsCutRuntime = null}) {
+  const prepareObsCut=createObsCutPreparation(sessions,obsCutRuntime);
   const adapter = createHttpAdapter(selection);
   let site = null;
   if (origin !== null) {
@@ -161,7 +166,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
     const commandError = {400: 'invalid', 401: 'unauthenticated', 403: 'forbidden', 409: 'conflict', 413: 'invalid', 422: 'invalid', 429: 'capacity', 503: 'unavailable'};
     const readError={400:'invalid',401:'unauthenticated',403:'forbidden',404:'not_found',413:'payload_too_large',422:'invalid_semantics',429:'capacity',503:'unavailable'};
     const subscription = subscriptionOperations.includes(request.operation_id);
-    const body = Buffer.from(JSON.stringify(subscription ?
+    const body = Buffer.from(JSON.stringify(request.operation_id==='prepareObsCut'&&!code?data:subscription ?
       (code ? {code:subscriptionCodes[status],request_id:requestId,retry_action:status===409?'read_current':'do_not_retry'} : data) : commandReads.includes(request.operation_id)?
       (code?{code:readError[status]??'unavailable',request_id:requestId,retry_action:'read_current'}:data):controlOperations.includes(request.operation_id) ?
       (code ? {code, message: code.toLowerCase(), retry_instruction: 'query_original'} : data) : commandOperations.includes(request.operation_id) ?
@@ -213,6 +218,12 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
             target_id: record.session_id, revision_floor: record.revision_floor}, issuer_commit_revision: record.revision_floor,
           target_service_ids: record.target_service_ids, state: 'accepted', receipts: [], reason: 'logout', audit_id: record.tx_id}};
         await reply(res, request, 202, null, {data, extraHeaders: [clearCookie], beforeSend() { sessions.confirmLogout(result.operation_ref); }});
+      } else if (operation === 'prepareObsCut') {
+        const result=await prepareObsCut(tokenInput(req),req.headers['x-csrf-token'],request.parameters.path.device_id,body);
+        const data=result.current();
+        await reply(res,request,200,null,{data,beforeSend(){
+          if(result.current().control.record_digest!==data.control.record_digest)reject('obs_prepare_conflict');
+        }});
       } else if (operation === 'confirmSceneCatalog') {
         const proof=tokenInput(req),device=request.parameters.path.device_id;
         const data=sessions.confirmSceneCatalog(proof,req.headers['x-csrf-token'],device,body);
@@ -416,7 +427,7 @@ export function createAuthenticationHttp({serviceId, databaseInstanceId, service
     }
     const pathname = req.url?.split('?')[0];
     const method = routes.get(pathname) ?? (subscriptionItem.test(pathname)?'GET, DELETE':subscriptionReadPath.test(pathname)||/^\/api\/v1\/commands\/[^/]+(?:\/revisions\/[^/]+|\/evidence(?:\/[^/]+\/revisions\/[^/]+)?)?$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/(?:control|capabilities|scene-catalog)$/.test(pathname)||/^\/api\/v1\/control-operations\/[^/]+$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+$/.test(pathname)?'GET':
-      /^\/api\/v1\/devices\/[^/]+\/scene-catalog\/confirm$/.test(pathname)||
+      /^\/api\/v1\/devices\/[^/]+\/scene-catalog\/(?:confirm|prepare-cut)$/.test(pathname)||
       /^\/api\/v1\/devices\/[^/]+\/control\/(acquire|release|transfers)$/.test(pathname)||/^\/api\/v1\/devices\/[^/]+\/control\/transfers\/[^/]+\/(accept|cancel)$/.test(pathname)||pathname==='/api/v1/control-requests/lookup'?'POST':null);
     if (!method) return false;
     if (!method.split(', ').includes(req.method)) { empty(res, 405, {Allow: method}); return true; }

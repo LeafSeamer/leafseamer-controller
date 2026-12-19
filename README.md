@@ -4,6 +4,14 @@
 
 可独立使用的直播软硬件控制平台：设备模块、连接、手动控制、资源协调、接管、凭据和状态采集。
 
+## 隔离 OBS 的人员准备
+
+product15 通过 `POST /api/v1/devices/{device_id}/scene-catalog/prepare-cut` 为一次手动切换准备资格。当前控制持有人须近期登录，同时具有 `device.read`、`control.read`、`device.command` 和 `device.recover`。请求绑定当前目录摘要、控制记录摘要和新 UUID。已有在途命令、未决占用、控制转交或并发准备时拒绝。准备不会发送场景切换。
+
+受保护宿主在 `startController` 的 `obsCutRuntime(deviceId)` 中提供与设备匹配的受监督执行客户端 `execution`、配对策略对应的评估器 `evaluator`、刷新监督及认证观察的 `refresh()` 和同一单调域的纳秒读数 `tick()`。评估器策略与服务凭据留在宿主内。未装配时拒绝准备。命令行默认启动不会创建这些资格。
+
+开闸响应给出同一请求的就绪控制记录和原期限内的剩余毫秒数。超时或断连后先核对当前会话，必要时由宿主重建受监督连接并重新确认目录。不得复用历史开闸回执。配对自动化继续独立核验 RunGrant。
+
 总体设计、已确认决策、待落实事项和路线图统一维护于 [LeafSeamer Suite](https://github.com/LeafSeamer/leafseamer-suite)。当前分支为 `main`，按已确认的依赖顺序实施；首期完整功能和设备验收要求保持不变。
 
 ## 开发运行
