@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {readWindowsInstallation} from '../../dist/windows-installation-source.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -92,10 +93,7 @@ async function startCommandHttp(material){
   confirmCommandResult(...args){try{return manager.sessions.confirmCommandResult(...args);}
    catch(error){report({event:'http-command-error',stage:'confirm',code:error.code,cause:error.cause?.code});throw error;}}};
  const localStart=input.gui?.obs?.rebuild?createLocalExtensionManagement({sessions,workerLaunches:business.workerLaunches,
-  assertCurrent:()=>source.assertCurrent(),windows:{supervision:source,resolveRoot(ref){
-   assert.deepEqual(ref,input.runtime.content.intake_ref);
-   return {path:input.materials.root_path,root_identity:input.materials.root_identity};
-  }}}):null;
+  assertCurrent:()=>source.assertCurrent(),windows:{supervision:source,resolveRoot:ref=>intakeClient.resolveWorkerRoot(ref)}}):null;
  const localExtension=localStart?async(...args)=>{
   try{return await localStart(...args);}
   catch(error){report({event:'obs-start-denied',code:error.code,cause:error.cause?.code});throw error;}
@@ -621,20 +619,30 @@ if(input.runtime){
  const needsReference=input.reference_acceptance||input.source_reference_capture;
  const timeBinding=business.bindCoreRuntime(await verifyCoreAdmission(assignment,receipt,policy),policy,needsReference?source:null);
  const clientConfig=input.runtime.installation_client;
- const {captureInstallationPeer,createInstallationChannel}=await import(clientConfig.peer_module);
- const {createInstallationClient}=await import(clientConfig.client_module);
  report({event:'intake-peer',pid:process.pid});
  const intakeDeadline=performance.now()+10000;
  while(!fs.existsSync(options['--fixture']+'.intake-ready')){if(performance.now()>=intakeDeadline)throw new Error('fixture_intake_ready_timeout');await delay(20);}
+ const content=input.runtime.content;
+ if(input.gui?.obs?.rebuild){
+  const config=input.runtime.windows_installation;
+  assert.throws(()=>readWindowsInstallation({...config,binding_sha256:'sha256:'+'0'.repeat(64)},policy,()=>{}));
+  assert.throws(()=>readWindowsInstallation(config,{...policy,database_instance_id:crypto.randomUUID()},()=>{}));
+  intakeClient=await readWindowsInstallation(config,policy,()=>source.assertCurrent()).connect(source);
+  await assert.rejects(intakeClient.resolveWorkerRoot({...content.intake_ref,revision:'2'}));
+  business.extensionInstallations.bindSource(intakeClient);
+ }else{
+ const {captureInstallationPeer,createInstallationChannel}=await import(clientConfig.peer_module);
+ const {createInstallationClient}=await import(clientConfig.client_module);
  const channel=createInstallationChannel({name:clientConfig.name,peer:captureInstallationPeer(clientConfig.server_pid),server:false});await channel.ready;
  intakeClient=createInstallationClient({channel,channel_id:clientConfig.channel_id});
- const content=input.runtime.content;business.extensionInstallations.bindSource({identity:{host_installation_id:content.receipt.host_installation_id,authority_service_id:content.intake_ref.authority_service_id,database_instance_id:content.intake_ref.database_instance_id},
+ business.extensionInstallations.bindSource({identity:{host_installation_id:content.receipt.host_installation_id,authority_service_id:content.intake_ref.authority_service_id,database_instance_id:content.intake_ref.database_instance_id},
   async describeIntake(request){
    const content=[input.runtime.content,obsTarget?.content].find(item=>item&&item.intake_ref.object_id===request.intake_id);
    if(!content||request.target_authority_service_id!==policy.service_id)throw new Error('fixture_intake_binding');
    // 实际独立安装IPC查询；回执绑定已封存manifest/inventory的摘要，无须先登记worker。
    const response=await queryIntake(request);if(response.result?.status!=='available'||canonicalize(response.result.receipt)!==canonicalize(content.receipt))throw new Error('fixture_intake_unavailable');
    return {status:'available',content};}});
+ }
  const workerSource=omitRetirementRequest?{...source,async retireWorker(){throw new Error('fixture_retirement_request_lost');}}:source;
  business.workerLaunches.runtime.bindSource(workerSource);business.extensionInstallations.bindRuntimeSource(source);business.workerLaunches.authorization.bindSource(workerSource);
  manager=await authenticated({after(){}},{store:business},{native:{source:clock,descriptor:assignment.clock_domain_descriptor},sampleWindowPolicy:'authentication-clock-sample/2'});
@@ -949,6 +957,13 @@ try{
         while(!fs.existsSync(options['--fixture']+(input.obs_keep_running?'.check-old-worker':'.obs-stopped'))){
           if(performance.now()>=until)throw new Error('fixture_obs_stop_timeout');
           await delay(20);
+        }
+        if(input.gui?.obs?.rebuild){
+          source.assertCurrent();
+          const reference=input.runtime.content.intake_ref;
+          await assert.rejects(intakeClient.resolveWorkerRoot(reference));
+          await assert.rejects(intakeClient.resolveWorkerRoot(reference),{code:'windows_installation_unavailable'});
+          source.assertCurrent();report({event:'installation-withdrawn'});
         }
         try{await moduleClient.captureBaseline(device);}
         catch(error){

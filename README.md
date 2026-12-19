@@ -58,7 +58,7 @@ Windows 使用绝对目录参数，运行文件与业务数据分开存放。当
 
 使用已核验的 Controller、GUI 和 SDK 组合。首次安装初始化专用业务目录和原生监督日志，按本机 `enroll-admin` 流程登记 `standalone` 管理员。停机时运行 `migrate-storage --data-dir <绝对目录> --to-revision current`，可迁移至当前构建支持的版本。也可显式指定存储版本号。GUI 制品的站点配置须绑定该库的 `service_id` 与 `database_instance_id`，并使用同一 SDK 选择。
 
-将 `leafseamer.controller-standalone-profile/1` 配置保存到受保护的本机绝对路径。配置包含 `format` 和以下四个对象，TLS 私钥及认证证据均从本机文件读取。
+将 `leafseamer.controller-standalone-profile/1` 配置保存到受保护的本机绝对路径。配置包含 `format` 和以下四个必填对象，TLS 私钥及认证证据均从本机文件读取。
 
 | 字段 | 配置内容 |
 | --- | --- |
@@ -74,6 +74,10 @@ leafseamer-controller supervise --data-dir <绝对数据目录> --host 127.0.0.1
 此配置使用 Controller 内置 HTTPS 提供静态 GUI 和本机人员认证。核心准入、认证时钟和 GUI 清单核验成功后才开始监听。启动保持设备保护态。Windows 服务注册、生产认证时钟和完整套件安装仍按 C12 单独验收。
 
 受信启动器可用私有管道运行 `supervise --stdin-control pipe`，通过标准输入发送 `stop` 加换行，或关闭管道。监督器确认本次进程组退出后输出 `process_group_empty`。启动器以该回执核对退出，再启动同一实例的新运行代。
+
+独立 Windows x64 启动可选用 Suite 安装服务为本次启动生成的 `windows_installation`。只接受 `binding_file`、`binding_sha256`、`peer_binary`、`peer_sha256`，分别锁定本代绑定文件及安装服务原生通道组件。只允许可信启动器从已核验的 Suite 发行包写入这些绝对路径和原件摘要。启动配置、绑定文件及组件所在目录必须禁止操作员和应用进程改写，放在 GUI 发布目录之外。
+
+启动器收到 `process_contained` 后立即按核心 PID 建立回执查询通道。首次监听前核对全部登记回执，查询失败则本次启动失败。人员通过本机管理入口启动或重建时还会按相同来源复查回执，监督器经独立通道核验物化内容。会话丢失、文件变化或通道失效后停止使用该来源，按受控停机流程重新生成本代绑定。未提供此项时不开放独立实例的扩展管理入口。
 
 ### Windows 进程容纳启动
 

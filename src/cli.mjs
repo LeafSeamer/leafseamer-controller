@@ -145,6 +145,7 @@ try {
         requirePrivatePipes();
       }
       app = await startProcessHost({...launch, onCoreOutput: chunk => process.stderr.write(chunk),
+        ...(profile?.installation&&{installationPeer:profile.installation.coordinator}),
         ...(profile && {bootstrapPolicy: profile.policy, pairingProfile: pairingPath??null, standaloneProfile: standalonePath??null})});
       emit(app.containment);
       const stop = () => { app.close().catch(() => {}); };
@@ -249,6 +250,10 @@ try {
         const supervision = await connectCoreSupervisor({pipe: options['--supervisor-pipe'], channelId: options['--supervisor-channel'],
           binding, policy, timeProviderIntent: options['--time-provider-intent'] ?? null});
         admittedCore = {binding, policy, supervision};
+        if(profile?.installation){
+          try{admittedCore.extensionInstallationSource=await profile.installation.connect(supervision);}
+          catch(error){supervision.close();throw error;}
+        }
         return admittedCore;
       };
     }

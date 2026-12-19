@@ -9,6 +9,7 @@ import {validateBootstrapPolicy} from './core-bootstrap.mjs';
 import {authenticationClockChallenge, verifyClockEvidence} from './clock-evidence-envelope.mjs';
 import {readLinuxProtectedFile} from './linux-clock-evidence.mjs';
 import {opaqueVerifier} from './opaque-secret.mjs';
+import {readWindowsInstallation} from './windows-installation-source.mjs';
 
 const hash = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const read = (file, limit = 65536) => {
@@ -108,11 +109,16 @@ export function pinObsEvaluators(file,bytes,policy,entries){
 export function readTrustedStandaloneProfile(file,host,port) {
   try {
     const bytes=read(file),profile=json(bytes);
-    fields(profile,['format','bootstrap','https','clock','gui',...evaluatorFields(profile)]);
+    const installed=Object.hasOwn(profile,'windows_installation');
+    fields(profile,['format','bootstrap','https','clock','gui',...evaluatorFields(profile),...(installed?['windows_installation']:[])]);
     need(profile.format==='leafseamer.controller-standalone-profile/1'&&['127.0.0.1','::1'].includes(host)&&port>0,'standalone_profile_format');
     const policy=validateBootstrapPolicy(profile.bootstrap);
     pairingUuid(policy.service_id);pairingUuid(policy.database_instance_id);
+    if(installed)fields(profile.windows_installation,['binding_file','binding_sha256','peer_binary','peer_sha256']);
     return {policy,tls:listener(profile.https,host,port),clock:trustedClock(profile.clock),gui:trustedGui(profile.gui),
+      ...(installed&&{installation:readWindowsInstallation(profile.windows_installation,policy,()=>{
+        need(bytes.equals(read(file)),'standalone_profile_changed');
+      })}),
       ...pinObsEvaluators(file,bytes,policy,profile.obs_cut_evaluators)};
   } catch { throw Object.assign(new Error('standalone_profile_invalid'),{code:'standalone_profile_invalid'}); }
 }
