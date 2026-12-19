@@ -5,6 +5,28 @@ import {IdentityError} from './identity-error.mjs';
 const need=(ok,reason)=>{if(!ok)throw new IdentityError('obs_prepare_'+reason);};
 const challengeRef=({id,revision,digest})=>({id,revision,digest});
 
+export function supervisedObsCutRuntime({sessions,workerLaunches,supervision,authentication,obsEvaluators}){
+ need(sessions&&workerLaunches?.obsCutSession&&supervision?.refreshCoreObservation&&authentication?.refresh,'unavailable');
+ sessions.bindObsEvaluators(obsEvaluators);
+ return device=>{
+  if(!obsEvaluators.has(device))return null;
+  const read=()=>{try{return obsEvaluators.read(device);}catch{need(false,'unavailable');}};
+  const evaluator=read();
+  let active;
+  try{active=workerLaunches.obsCutSession(device);}catch(error){
+   if(error.code?.startsWith('SQLITE_'))throw error;
+   need(false,'unavailable');
+  }
+  return {execution:active.execution,tick:active.tick,evaluator,configure:active.configure,
+   async refresh(){
+    await active.refresh();
+    await supervision.refreshCoreObservation();
+    authentication.refresh();
+    read();
+   }};
+ };
+}
+
 // 运行宿主提供已采用的设备执行会话与评估器。浏览器不能指定 Worker、凭据或时间。
 export function createObsCutPreparation(sessions,resolve){
  const busy=new Set();
@@ -45,6 +67,10 @@ export function createObsCutPreparation(sessions,resolve){
    }
    await runtime.refresh();
    need(checkHolder().record_digest===expected_control_digest,'conflict');
+   if(runtime.configure){
+    await runtime.configure();
+    need(checkHolder().record_digest===expected_control_digest,'conflict');
+   }
    await execution.initialFence(device);
    const inputs=sources(),context=sessions.currentManualAuthorizationContext(inputs);
    const recovery=sessions.requestDeviceAuthorizationRecovery(token,{...inputs,request_id,

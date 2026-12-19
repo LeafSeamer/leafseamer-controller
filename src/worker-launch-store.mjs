@@ -5,7 +5,7 @@ import {workerDependencies,currentWorkerDependencies} from './worker-dependencie
 import {workerRuntimeStore} from './worker-runtime-store.mjs';
 import {workerAuthorizationStore} from './worker-authorization-store.mjs';
 import {connectDeviceModule} from './device-module-client.mjs';
-import {isObsModuleEntry} from './obs-module-profile.mjs';
+import {isObsModuleEntry,obsDefinitionForEntry,obsCutModuleDefinition} from './obs-module-profile.mjs';
 import {encodeObsCutPacket} from './obs-cut-packet.mjs';
 import {readRegisteredObsResource} from './obs-resource.mjs';
 import {deviceModuleJournal} from './device-module-store.mjs';
@@ -194,7 +194,7 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
       let selected,ownsStart=false;
       try{
         assertOperator();
-        const {intent,events,execution}=db.transaction(()=>{
+        const {intent,events,execution,obsCut}=db.transaction(()=>{
           const activation=extensionSource.acceptedActivation(activation_ref),parent=core();
           const {content,approval,resolution}=extensionSource.select(activation.approval_ref);
           const entries=content.manifest.entrypoints.filter(entry=>entry.kind==='worker'&&entry.loader==='node_module');
@@ -210,6 +210,7 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
             artifact_manifest_ref:parent.intent.artifact_manifest_ref,containment_ref,object_scope:{kind:'devices',device_ids:devices},
             policy_revision:parent.policy.policy_revision,extension_binding},
             events:content.manifest.ipc_versions.includes(deviceModuleEventProtocol),
+            obsCut:obsDefinitionForEntry(content,entries[0])===obsCutModuleDefinition,
             execution:content.manifest.api_versions.includes('leafseamer-device-primitives/1')};
         }).immediate();
         const prepared=await api.prepare(Buffer.from(canonicalize(intent)));
@@ -230,7 +231,11 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
         await runtime.adopt(selected);
         const module=await api.openModule(selected,{events});
         for(const device of intent.object_scope.device_ids){await module.connectReadOnly(device);await module.captureBaseline(device);}
-        if(execution){await api.openExecution(selected);for(const device of intent.object_scope.device_ids)await module.configureExecution(device);}
+        if(execution){
+          await api.openExecution(selected);
+          // 首次读取的 OBS 目录尚未由人员确认。握手保持关闭，准备时再绑定。
+          if(!obsCut)for(const device of intent.object_scope.device_ids)await module.configureExecution(device);
+        }
         if(events){
           for(const device of intent.object_scope.device_ids)await module.startEvents(device);
           managedEventLaunches.add(launch_id);
@@ -293,6 +298,32 @@ export function workerLaunchStore(db,service,bootId,isOpen,extensionSource,attac
     whenCommandFinalized(id){available();const task=finalAdmissionTasks.get(id)??commandTasks.get(id)?.then(()=>finalAdmissionTasks.get(id));need(task,'execution_finalization_not_queued');return task;},
     deviceCapabilitiesCurrent(device){return readDeviceCapabilities(db,currentDeviceCatalogInput(device));},
     deviceSceneCatalogCurrent(device,includeConfirmation){return readDeviceSceneCatalog(db,currentDeviceCatalogInput(device),includeConfirmation);},
+    obsCutSession(device){
+      available();
+      const inspect=()=>db.transaction(()=>{
+        const {runtime:active,module,selected}=currentDeviceModule(device);
+        need(obsDefinitionForEntry(selected.content,selected.entry)===obsCutModuleDefinition,'obs_cut_module');
+        const {launch_id,launch_intent_digest}=active.binding.admission_receipt;
+        const execution=executionClients.get(launch_id);
+        need(execution?.state.phase==='ready'&&deviceExecutionCapabilities.manual.every(feature=>
+          execution.negotiation.selected_features.includes(feature)),'obs_cut_execution');
+        return {module,execution,key:{launch_id,launch_intent_digest}};
+      }).immediate();
+      const {module,execution,key}=inspect();
+      const verify=()=>{
+        const current=inspect();
+        need(current.execution===execution&&current.module===module,'obs_cut_changed');
+      };
+      return Object.freeze({execution,tick:()=>BigInt(controlBarrier.domain().tick),
+        async refresh(){await runtime.refreshCurrent(key);verify();},
+        async configure(){
+          verify();
+          const configured=await module.configureExecution(device);
+          verify();
+          const current=db.transaction(()=>api.commandExecutionCurrent(device)).immediate();
+          need(same(configured.ref,current.ref),'obs_cut_changed');
+        }});
+    },
     prepareObsCutPacket(device,parameters){
       const prepare=()=>{
         const catalog=readDeviceSceneCatalog(db,currentDeviceCatalogInput(device));

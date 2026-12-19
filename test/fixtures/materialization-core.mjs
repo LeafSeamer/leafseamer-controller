@@ -16,6 +16,8 @@ import {openTimeProviderLink} from '../../dist/time-provider-link.mjs';
 import {referenceGateSnapshot} from '../../dist/reference-time-anchor.mjs';
 import {authenticated} from './extension-auth.mjs';
 import {createAuthenticationHttp} from '../../dist/auth-http.mjs';
+import {supervisedObsCutRuntime} from '../../dist/obs-cut-preparation.mjs';
+import {pinObsEvaluators} from '../../dist/trusted-pairing-profile.mjs';
 import {contractSelection} from '../../dist/sdk/index.mjs';
 import {automationPeer} from './automation-peer.mjs';
 import {referenceBundleAuthority} from './reference-bundle-authority.mjs';
@@ -32,6 +34,24 @@ let firstManualChallenge=null,initialResource=null,initialResourceRequest=null,i
 let commandServer=null,commandHttp=null,commandAgent=null,guiTimer=null,automationRegistration=null,bindingPeer=null;
 let commandGui=null,configurePublicationGui=null;
 let changeFixtureControl=null;
+let withdrawEvaluator;
+function browserObsRuntime(){
+ const device_id=intent.object_scope.device_ids[0],{service_id,database_instance_id}=business.identity;
+ const {policy_ref,credential_id,secret}=evaluator;
+ const credential_file=path.resolve(options['--fixture']+'.'+crypto.randomUUID()+'.credential');
+ const profile=credential_file+'.profile';
+ const content=Buffer.from(JSON.stringify({format:'leafseamer.obs-cut-evaluator/1',service_id,database_instance_id,device_id,policy_ref,credential_id,secret}));
+ const entries=[{device_id,credential_file,credential_sha256:'sha256:'+crypto.createHash('sha256').update(content).digest('hex')}];
+ const bytes=Buffer.from(JSON.stringify({obs_cut_evaluators:entries}));
+ for(const [file,data] of [[credential_file,content],[profile,bytes]]){
+  fs.writeFileSync(file,data,{flag:'wx',mode:0o600});
+  process.once('exit',()=>{if(fs.existsSync(file))fs.unlinkSync(file);});
+ }
+ const {obsEvaluators}=pinObsEvaluators(profile,bytes,business.identity,entries);
+ withdrawEvaluator=()=>fs.unlinkSync(credential_file);
+ return supervisedObsCutRuntime({sessions:manager.sessions,workerLaunches:business.workerLaunches,
+  supervision:source,authentication:manager.real,obsEvaluators});
+}
 async function startCommandHttp(material){
  let handler;commandServer=https.createServer(material,(req,res)=>{
   if(commandGui&&['GET','HEAD'].includes(req.method)&&commandGui.handle(req,res))return;
@@ -46,14 +66,7 @@ async function startCommandHttp(material){
   confirmCommandResult(...args){try{return manager.sessions.confirmCommandResult(...args);}
    catch(error){report({event:'http-command-error',stage:'confirm',code:error.code,cause:error.cause?.code});throw error;}}};
  handler=createAuthenticationHttp({serviceId:business.identity.service_id,databaseInstanceId:business.identity.database_instance_id,
-  obsCutRuntime:input.gui?.obs?device=>{
-   if(device!==intent.object_scope.device_ids[0]||!executionClient)return null;
-   return {execution:executionClient,evaluator,tick:()=>clock.tick(),async refresh(){
-    await business.workerLaunches.runtime.refreshCurrent(key);
-    await source.refreshCoreObservation();
-    manager.real.refresh();
-   }};
-  }:null,
+  obsCutRuntime:input.gui?.obs?browserObsRuntime():null,
   serviceBootId:receipt.member_boot_id,sessions,origin,localAccounts:input.gui?.transfer===true,onFailure:value=>report({event:'http-handler-failure',...value})});
  if(input.gui)commandGui=loadGuiAssets(input.gui.directory,business.identity,origin);
  if(input.automation_peer?.publication_gui)configurePublicationGui=directory=>{commandGui=loadGuiAssets(directory,business.identity,origin);};
@@ -589,7 +602,7 @@ if(input.runtime){
  business.workerLaunches.runtime.bindSource(workerSource);business.extensionInstallations.bindRuntimeSource(source);business.workerLaunches.authorization.bindSource(workerSource);
  manager=await authenticated({after(){}},{store:business},{native:{source:clock,descriptor:assignment.clock_domain_descriptor},sampleWindowPolicy:'authentication-clock-sample/2'});
  if(needsReference)await collectCommandReference(timeBinding);
- if(input.command_tls)await startCommandHttp(input.command_tls);
+ if(input.command_tls&&!input.gui?.obs)await startCommandHttp(input.command_tls);
  if(obsTarget||input.mode.endsWith('_capabilities')||input.mode.startsWith('supervisor_create_module_obs')){
   const before=manager.sessions.localPermissions(manager.auth);
   manager.sessions.replaceLocalPermissions(manager.auth,{request_id:crypto.randomUUID(),principal_id:manager.logged.session.principal_id,expected_revision:before.revision,permissions:[...new Set([...before.permissions,'device.read'])]});
@@ -621,6 +634,7 @@ if(input.runtime){
   evaluator={policy_ref:objectRef(evaluatorPolicy),credential_id:active.id,secret:staged.secret,credential:active,principal:approved.principal,token:serviceTokenInput};
   report({event:'evaluator-policy',policy:evaluatorPolicy});
  }
+ if(input.command_tls&&input.gui?.obs)await startCommandHttp(input.command_tls);
  if(controlFlow){
   const armTarget=input.automation_peer?.arm_target;
   const permissions=['control.read','control.acquire','device.command','device.recover','command.read','command.evidence.read','command.cancel','request.create',...(automaticReady||armTarget||input.obs_resume||input.obs_export_restart||obsRestart||input.mode.endsWith('_successor_control')||input.mode.includes('_control_queued')||input.mode.endsWith('_control_unresolved')?['control.release']:[])];
@@ -774,10 +788,11 @@ try{
           stale:rejected(()=>business.workerLaunches.prepareObsCutPacket(device,{scene_ref:{...scene_ref,binding_revision:'1'}}))});
         if(input.mode==='supervisor_create_module_obs_cut'||obsOpen){
           executionClient=await business.workerLaunches.openExecution(key);
-          const first=await moduleClient.configureExecution(device),repeated=await moduleClient.configureExecution(device);
+          const beforeBinding=executionClient.state;
+          const first=input.gui?.obs?null:await moduleClient.configureExecution(device),repeated=input.gui?.obs?null:await moduleClient.configureExecution(device);
           manager.real.refresh();
-          report({event:'obs-cut-execution-bound',first,repeated,state:executionClient.state,features:executionClient.negotiation.selected_features,
-            capabilities:await commandHttp('GET','/api/v1/devices/'+device+'/capabilities')});
+          const capabilities=await commandHttp('GET','/api/v1/devices/'+device+'/capabilities');
+          if(!input.gui?.obs)report({event:'obs-cut-execution-bound',first,repeated,state:executionClient.state,features:executionClient.negotiation.selected_features,capabilities});
           if(obsOpen){
             if(obsCommand)await commandHttp('GET','/api/v1/commands/00000000-0000-4000-8000-000000000001');
             if(input.gui?.obs){
@@ -799,6 +814,8 @@ try{
               const ref=executionClient.state.ready_devices.find(item=>item.device_id===device)?.ref;
               if(!ref)throw Error('obs_browser_ready_missing');
               const current=executionClient.currentReady(ref);
+              report({event:'obs-cut-execution-bound',first:moduleClient.bindExecution(device),repeated:moduleClient.bindExecution(device),
+                state:beforeBinding,features:executionClient.negotiation.selected_features,capabilities});
               const opening=manager.sessions.lookupInitialDeviceOpen(current.value.opening_ref);
               const resources=manager.sessions.lookupInitialDeviceResources(opening.value.resource_source_ref);
               opened={ready:current,current,opening,resources,control:manager.sessions.getControl(commandToken,device)};
@@ -825,6 +842,13 @@ try{
               if(input.gui?.obs){
                 fs.writeFileSync(input.gui.obs.opened,'ready');
                 if(input.gui.obs.expiry){
+                  if(input.gui.obs.withdrawEvaluator){
+                    withdrawEvaluator();
+                    const deadline=BigInt(opened.ready.value.expires_tick_ns);
+                    while(executionClient.state.phase!=='closed'&&clock.tick()<deadline)await delay(10);
+                    report({event:'obs-evaluator-withdrawn',state:executionClient.state,tick:String(clock.tick()),
+                      control:manager.sessions.getControl(commandToken,device)});
+                  }
                   await obsBrowserMarker(input.gui.obs.checked);
                   const end=performance.now()+8000;
                   while(executionClient.state.phase!=='closed'&&performance.now()<end)await delay(30);

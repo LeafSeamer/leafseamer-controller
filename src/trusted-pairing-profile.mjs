@@ -8,6 +8,7 @@ import {pairingUuid} from './peer-pairing-value.mjs';
 import {validateBootstrapPolicy} from './core-bootstrap.mjs';
 import {authenticationClockChallenge, verifyClockEvidence} from './clock-evidence-envelope.mjs';
 import {readLinuxProtectedFile} from './linux-clock-evidence.mjs';
+import {opaqueVerifier} from './opaque-secret.mjs';
 
 const hash = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const read = (file, limit = 65536) => {
@@ -49,22 +50,78 @@ function trustedGui(gui) {
   return gui;
 }
 
+const evaluatorFields=profile=>Object.hasOwn(profile,'obs_cut_evaluators')?['obs_cut_evaluators']:[];
+const fingerprint=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
+
+// 只锁定启动时的原件。读取异常、撤下或换件均要求重新启动。
+export function pinObsEvaluators(file,bytes,policy,entries){
+  if(entries===undefined)return {};
+  const protectedRead=process.platform==='linux'?readLinuxProtectedFile:read;
+  const stamp=(name,secret)=>{
+    need(typeof name==='string'&&path.isAbsolute(name)&&path.normalize(name)===name,'obs_evaluator_path');
+    const s=fs.lstatSync(name,{bigint:true});
+    need(s.isFile()&&s.nlink===1n&&(!secret||process.platform!=='linux'||(s.mode&0o077n)===0n),'obs_evaluator_path');
+    return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('/');
+  };
+  const pin=(name,expected,secret)=>{
+    const original=stamp(name,secret);
+    return ()=>{
+      need(stamp(name,secret)===original,'obs_evaluator_changed');
+      const value=protectedRead(name,secret?4096:65536);
+      need(fingerprint(value)===expected&&stamp(name,secret)===original,'obs_evaluator_changed');
+      return value;
+    };
+  };
+  const profile=pin(file,fingerprint(bytes),false);
+  profile();
+  need(Array.isArray(entries)&&entries.length>=1&&entries.length<=4,'obs_evaluator_entries');
+  const devices=new Map();
+  for(const entry of entries){
+    fields(entry,['device_id','credential_file','credential_sha256']);
+    pairingUuid(entry.device_id);
+    need(!devices.has(entry.device_id)&&hash(entry.credential_sha256),'obs_evaluator_entry');
+    const credential=pin(entry.credential_file,entry.credential_sha256,true);
+    const value=json(credential());
+    fields(value,['format','service_id','database_instance_id','device_id','policy_ref','credential_id','secret']);
+    fields(value.policy_ref,['id','revision','digest']);
+    pairingUuid(value.credential_id);pairingUuid(value.policy_ref.id);
+    need(value.format==='leafseamer.obs-cut-evaluator/1'&&value.service_id===policy.service_id&&
+      value.database_instance_id===policy.database_instance_id&&value.device_id===entry.device_id&&
+      value.policy_ref.revision==='1'&&hash(value.policy_ref.digest),'obs_evaluator_scope');
+    opaqueVerifier('service_credential',value.secret).fill(0);
+    let lost=false;
+    devices.set(entry.device_id,()=>{
+      try{
+        need(!lost,'obs_evaluator_changed');
+        profile();
+        const {policy_ref,credential_id,secret}=json(credential());
+        return {policy_ref,credential_id,secret};
+      }catch{lost=true;throw new Error('obs_evaluator_unavailable');}
+    });
+  }
+  return {obsEvaluators:Object.freeze({
+    service_id:policy.service_id,database_instance_id:policy.database_instance_id,
+    has:device=>devices.has(device),read:device=>devices.get(device)?.()
+  })};
+}
+
 export function readTrustedStandaloneProfile(file,host,port) {
   try {
-    const profile=json(read(file));
-    fields(profile,['format','bootstrap','https','clock','gui']);
+    const bytes=read(file),profile=json(bytes);
+    fields(profile,['format','bootstrap','https','clock','gui',...evaluatorFields(profile)]);
     need(profile.format==='leafseamer.controller-standalone-profile/1'&&['127.0.0.1','::1'].includes(host)&&port>0,'standalone_profile_format');
     const policy=validateBootstrapPolicy(profile.bootstrap);
     pairingUuid(policy.service_id);pairingUuid(policy.database_instance_id);
-    return {policy,tls:listener(profile.https,host,port),clock:trustedClock(profile.clock),gui:trustedGui(profile.gui)};
+    return {policy,tls:listener(profile.https,host,port),clock:trustedClock(profile.clock),gui:trustedGui(profile.gui),
+      ...pinObsEvaluators(file,bytes,policy,profile.obs_cut_evaluators)};
   } catch { throw Object.assign(new Error('standalone_profile_invalid'),{code:'standalone_profile_invalid'}); }
 }
 
 export function readTrustedPairingProfile(file, host, port, {linux = false} = {}) {
   try {
     const readFile = linux ? readLinuxProtectedFile : read;
-    const profile = json(readFile(file,65536)), {bootstrap, https, local, seamer, clock} = profile;
-    fields(profile, ['format', 'bootstrap', 'https', 'local', 'seamer', ...(linux ? [] : ['clock']), ...(Object.hasOwn(profile, 'gui') ? ['gui'] : [])]);
+    const bytes=readFile(file,65536),profile = json(bytes), {bootstrap, https, local, seamer, clock} = profile;
+    fields(profile, ['format', 'bootstrap', 'https', 'local', 'seamer', ...(linux ? [] : ['clock']), ...(Object.hasOwn(profile, 'gui') ? ['gui'] : []),...evaluatorFields(profile)]);
     need(profile.format === 'leafseamer.controller-pairing-profile/'+(linux ? '2' : '1'), 'pairing_profile_format');
     const policy = validateBootstrapPolicy(bootstrap);
     pairingUuid(policy.service_id); pairingUuid(policy.database_instance_id);
@@ -86,7 +143,7 @@ export function readTrustedPairingProfile(file, host, port, {linux = false} = {}
       typeof seamer.server_name === 'string' && seamer.server_name.length > 0 && seamer.server_name.length <= 253 &&
       hash(seamer.trust_bundle_digest), 'pairing_profile_scope');
     const gui=Object.hasOwn(profile,'gui')?trustedGui(profile.gui):null;
-    return {policy,gui,clock:linux ? null : trustedClock(clock),tls,
+    return {policy,gui,clock:linux ? null : trustedClock(clock),tls,...pinObsEvaluators(file,bytes,policy,profile.obs_cut_evaluators),
       pairing: {credential_id: local.credential_id, host: local.host, port: local.port, network, serverName:local.server_name??local.host, cert: readFile(local.certificate_file,65536),
         key: readFile(local.private_key_file,65536), ca: local.ca_files.map(file => readFile(file,65536)), peers: [{identity: seamer.identity,
           origin: seamer.origin, server_name: seamer.server_name, trust_bundle_digest: seamer.trust_bundle_digest,

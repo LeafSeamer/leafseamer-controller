@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import {networkInterfaces} from 'node:os';
 import {openStorage} from './storage.mjs';
+import {supervisedObsCutRuntime} from './obs-cut-preparation.mjs';
 import {openNativeClock} from './native-clock.mjs';
 import {startClockMonitor} from './clock-monitor.mjs';
 import {startAuthenticationClock} from './auth-clock.mjs';
@@ -21,8 +22,8 @@ import {pairingFields, pairingUuid} from './peer-pairing-value.mjs';
 import {openTimeProviderLink} from './time-provider-link.mjs';
 import {openReferenceCaptureRuntime} from './reference-capture-runtime.mjs';
 
-export async function startController({dataDir, host = '127.0.0.1', port = 0, tls = null, authenticationProvider = null, guiDirectory = null, guiManifestSha256 = null, coreBootstrap = null, pairing = null, referenceTimeAuthorization = null, localPairingManagement = false, standalone = false, protectedIngressIdentity = null, linuxClockEvidenceProfile = null, composePairingAdmin = null, extensionInstallationSource = null, obsCutRuntime = null} = {}) {
-  if(obsCutRuntime!==null&&typeof obsCutRuntime!=='function')throw new Error('obs_cut_runtime');
+export async function startController({dataDir, host = '127.0.0.1', port = 0, tls = null, authenticationProvider = null, guiDirectory = null, guiManifestSha256 = null, coreBootstrap = null, pairing = null, referenceTimeAuthorization = null, localPairingManagement = false, standalone = false, protectedIngressIdentity = null, linuxClockEvidenceProfile = null, composePairingAdmin = null, extensionInstallationSource = null, obsCutRuntime = null, obsEvaluators = null} = {}) {
+  if(obsCutRuntime!==null&&(typeof obsCutRuntime!=='function'||obsEvaluators!==null))throw new Error('obs_cut_runtime');
   const protectedIngress = protectedIngressIdentity !== null;
   const composePairing = composePairingAdmin !== null;
   if (composePairing && (!protectedIngress || !pairing || !localPairingManagement || !coreBootstrap ||
@@ -182,6 +183,8 @@ export async function startController({dataDir, host = '127.0.0.1', port = 0, tl
     }});
     const authenticationScope = {serviceId: storage.identity.service_id, databaseInstanceId: storage.identity.database_instance_id,
       serviceBootId: storage.serviceBootId, sessions};
+    if(obsEvaluators!==null)obsCutRuntime=supervisedObsCutRuntime({sessions,workerLaunches:storage.workerLaunches,
+      supervision,authentication,obsEvaluators});
     const authenticationHttp = createAuthenticationHttp({...authenticationScope, origin: tls?.origin ?? null, obsCutRuntime,
       localAccounts: !composePairing && (standalone || localPairingManagement),
       localPairing: localPairingManagement && !composePairing ? managePairing : null});

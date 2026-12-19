@@ -1,8 +1,61 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes,randomUUID} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {readTrustedStandaloneProfile} from '../dist/trusted-pairing-profile.mjs';
 import test from 'node:test';
 import {digest} from '../dist/auth-clock-value.mjs';
 import {createObsCutPreparation} from '../dist/obs-cut-preparation.mjs';
+
+function startup(t){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'obs-startup-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const file=name=>path.join(dir,name);
+ const write=(name,bytes)=>{fs.writeFileSync(file(name),bytes,{mode:0o600});return file(name);};
+ const scope={service_id:randomUUID(),database_instance_id:randomUUID()},device_id=randomUUID();
+ const credential={format:'leafseamer.obs-cut-evaluator/1',...scope,device_id,credential_id:randomUUID(),
+  policy_ref:{id:randomUUID(),revision:'1',digest:digest({device_id})},secret:randomBytes(32).toString('base64url')};
+ const key=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'pem'});
+ const profile={format:'leafseamer.controller-standalone-profile/1',bootstrap:{...scope,format:'leafseamer-core-bootstrap-policy/1',
+  artifact_manifest_ref:{manifest_id:'manifest',revision:'1',digest:digest({})},platform_profile_ref:{profile_id:'profile',revision:'1'},
+  policy_revision:'1',bootstrap_timeout_ms:5000,clock_backend_revision:'1'},
+  https:{origin:'https://127.0.0.1:8443',certificate_file:write('cert','fixture'),private_key_file:write('key','fixture')},
+  gui:{directory:dir,manifest_sha256:digest({})},clock:{policy_digest:digest({}),evidence_file:file('clock'),public_key_file:write('public',key)}};
+ const launch=()=>readTrustedStandaloneProfile(file('profile'),'127.0.0.1',8443);
+ function install(value=credential){
+  const data=JSON.stringify(value);
+  const entry={device_id,credential_file:write('credential',data),credential_sha256:'sha256:'+createHash('sha256').update(data).digest('hex')};
+  write('profile',JSON.stringify({...profile,obs_cut_evaluators:[entry]}));
+ }
+ install();
+ return {install,launch,credential,device_id,file,write};
+}
+test('启动配置绑定服务、数据库、设备和凭据原件，禁止跨实例或跨设备采用',t=>{
+ const {install,launch,credential,device_id,write}=startup(t);
+ const selected=launch().obsEvaluators;
+ assert.equal(selected.read(device_id).credential_id,credential.credential_id);
+ assert.equal(selected.has(randomUUID()),false);
+ assert.ok(!JSON.stringify(selected).includes(credential.secret));
+ for(const field of ['service_id','database_instance_id','device_id','secret']){
+  install({...credential,[field]:randomUUID()});
+  assert.throws(launch,{code:'standalone_profile_invalid'});
+ }
+ install();write('credential',JSON.stringify({...credential,secret:randomBytes(32).toString('base64url')}));
+ assert.throws(launch,{code:'standalone_profile_invalid'});
+});
+test('改动配置、替换或撤下凭据均持续保护，只有重新启动才采用新原件',t=>{
+ const {install,launch,device_id,file}=startup(t);
+ for(const change of [()=>fs.appendFileSync(file('profile'),' '),()=>fs.appendFileSync(file('credential'),' '),
+  ()=>fs.unlinkSync(file('credential'))]){
+  const source=launch().obsEvaluators;
+  change();
+  assert.throws(()=>source.read(device_id),/obs_evaluator_unavailable/);
+  install();
+  assert.throws(()=>source.read(device_id),/obs_evaluator_unavailable/);
+ }
+ assert.ok(launch().obsEvaluators.has(device_id));
+});
 
 // 这里只隔离验证开闸前的拒绝路径，真实挑战、开闸与截止由受监督联测验证。
 function fixture(){

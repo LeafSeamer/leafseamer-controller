@@ -163,6 +163,7 @@ try {
       }
     } else {
     const contained = command === 'contained-core' || authenticatedCore;
+    if(profile?.obsEvaluators)launch.obsEvaluators=profile.obsEvaluators;
     if (contained) requirePrivatePipes();
     let channel = null, linuxChannel = null;
     if (linuxCore) {

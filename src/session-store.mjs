@@ -184,9 +184,21 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
   const automaticAuthorization=Number(contextBinding?.service.schema_revision)>=96&&controlBarrier&&executionCurrent&&evaluatorCurrent?
    (request,observeExecution=executionCurrent)=>currentAutomaticAuthorizationContext(db,contextBinding.service,request,
     {evaluator:evaluatorCurrent,coreSource:controlBarrier,executionCurrent:observeExecution}):null;
+  let obsEvaluators=null;
   const currentDeviceContext=(request,observeExecution)=>{
    if(request?.manual_source_ref===null){if(!automaticAuthorization)fail('device_authorization_unavailable');return automaticAuthorization(request,observeExecution);}
-   return currentManualAuthorizationContext(db,contextBinding.service,request,{manual:manualCurrent,evaluator:evaluatorCurrent,coreSource:controlBarrier});
+   const evaluator=reference=>{
+    const current=evaluatorCurrent(reference);
+    if(!current.denied&&obsEvaluators?.has(request.device_id)){
+      let pinned;
+      try{pinned=obsEvaluators.read(request.device_id);}catch{fail('obs_prepare_unavailable');}
+      if(pinned?.credential_id!==current.value.credential_ref.id||pinned.policy_ref.id!==current.value.policy_ref.id||
+        pinned.policy_ref.revision!==current.value.policy_ref.revision||pinned.policy_ref.digest!==current.value.policy_ref.digest)
+        fail('obs_prepare_permission');
+    }
+    return current;
+   };
+   return currentManualAuthorizationContext(db,contextBinding.service,request,{manual:manualCurrent,evaluator,coreSource:controlBarrier});
   };
   const recovery=Number(contextBinding?.service.schema_revision)>=40&&manualCurrent&&evaluatorCurrent?deviceAuthorizationRecovery({db,service:contextBinding.service,
     writer,time,authorizeToken,currentContext:currentDeviceContext}):null;
@@ -289,7 +301,8 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     currentManualExecutionSource(reference){if(!manualAuthority)fail('manual_authority_unavailable');return manualAuthority.current(reference);},
     currentManualAuthorizationContext(request){
       if(!manualCurrent||!evaluatorCurrent||Number(contextBinding?.service.schema_revision)<39)fail('device_authorization_unavailable');
-      return deliver(writer(()=>currentManualAuthorizationContext(db,contextBinding.service,request,{manual:manualCurrent,evaluator:evaluatorCurrent,coreSource:controlBarrier})));
+      if(request?.manual_source_ref===null)fail('device_authorization_input');
+      return deliver(writer(()=>currentDeviceContext(request)));
     },
     ...(automaticAuthorization&&{currentAutomaticAuthorizationContext:request=>deliver(writer(()=>automaticAuthorization(request)))}),
     requestDeviceAuthorizationRecovery(input,request){if(!recovery)fail('device_recovery_unavailable');return recovery.accept(input,request);},
@@ -306,6 +319,12 @@ export function sessionStore(db, serviceId, clock, authority = null, tokensEnabl
     currentInitialDeviceOpen(reference){if(!initialOpening)fail('initial_open_unavailable');return initialOpening.current(reference);},
     lookupInitialDeviceOpen(reference){if(!initialOpening)fail('initial_open_unavailable');return initialOpening.lookup(reference);},
     verifyTokenCsrf(input,csrf){return deliver(writer(()=>tokenWithCsrf(input,csrf)));},
+    bindObsEvaluators(source){
+      if(obsEvaluators||!source||source.service_id!==contextBinding.service.service_id||
+        source.database_instance_id!==contextBinding.service.database_instance_id||
+        typeof source.has!=='function'||typeof source.read!=='function')fail('obs_prepare_unavailable');
+      obsEvaluators=source;
+    },
     authorizeObsCutPreparation(input,csrf){
       return deliver(writer(()=>{
         const proof=tokenWithCsrf(input,csrf);if(proof.denied)return proof;

@@ -88,7 +88,12 @@ test('受信配对配置在实际监督核心内核验时钟域，开启 HTTPS �
   await Promise.all(ports.map(server => new Promise(resolve => server.close(resolve))));
   const file = (name, bytes) => {const output = path.join(dir, name); fs.writeFileSync(output, bytes); return output;};
   const origin = `https://127.0.0.1:${sitePort}`;
+  const device_id=crypto.randomUUID(),secret=crypto.randomBytes(32).toString('base64url');
+  const credential=canonical({format:'leafseamer.obs-cut-evaluator/1',device_id,secret,service_id:identity.service_id,
+    database_instance_id:identity.database_instance_id,credential_id:crypto.randomUUID(),policy_ref:{id:crypto.randomUUID(),revision:'1',digest:digest({device_id})}});
   const profile = file('pairing.json', canonical({format: 'leafseamer.controller-pairing-profile/1', bootstrap,
+    obs_cut_evaluators:[{device_id,credential_file:file('obs-evaluator.json',credential),
+      credential_sha256:'sha256:'+crypto.createHash('sha256').update(credential).digest('hex')}],
     https: {origin, certificate_file: file('site.pem', site.cert), private_key_file: file('site-key.pem', site.key)},
     local: {credential_id: crypto.randomUUID(), host: '127.0.0.1', port: localPort,
       certificate_file: file('local.pem', local.cert), private_key_file: file('local-key.pem', local.key), ca_files: [file('ca.pem', ca)]},
@@ -141,6 +146,7 @@ test('受信配对配置在实际监督核心内核验时钟域，开启 HTTPS �
   });
   assert.deepEqual(health, {status: 503, body: {ready: false, reason: 'business_incomplete'}});
   assert.ok(!/private_key|challenge_nonce|"proof"/.test(JSON.stringify(active.errors())));
+  assert.ok(!JSON.stringify(active.errors()).includes(secret));
   active.child.kill();
   await active.exited;
   await until(() => {

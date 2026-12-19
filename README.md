@@ -8,7 +8,11 @@
 
 product15 通过 `POST /api/v1/devices/{device_id}/scene-catalog/prepare-cut` 为一次手动切换准备资格。当前控制持有人须近期登录，同时具有 `device.read`、`control.read`、`device.command` 和 `device.recover`。请求绑定当前目录摘要、控制记录摘要和新 UUID。已有在途命令、未决占用、控制转交或并发准备时拒绝。准备不会发送场景切换。
 
-受保护宿主在 `startController` 的 `obsCutRuntime(deviceId)` 中提供与设备匹配的受监督执行客户端 `execution`、配对策略对应的评估器 `evaluator`、刷新监督及认证观察的 `refresh()` 和同一单调域的纳秒读数 `tick()`。评估器策略与服务凭据留在宿主内。未装配时拒绝准备。命令行默认启动不会创建这些资格。
+在受保护的独立或配对启动配置中，可添加 `obs_cut_evaluators` 数组，每台设备一项，最多四项。各项包含 `device_id`、独立文件的规范绝对路径 `credential_file` 和文件原始字节的 `credential_sha256`（`sha256:` 加 64 位小写十六进制）。未配置的设备无法通过命令行启动的服务准备切换。
+
+独立文件是最多 4096 字节的 UTF-8 JSON 对象。填写 `format` 为 `leafseamer.obs-cut-evaluator/1`、本机 `service_id` 与 `database_instance_id`、同一 `device_id`、已批准评估器的 `policy_ref`（含 `id`、`revision` 字符串 `1` 和 `digest`）以及已激活服务凭据的 `credential_id` 和 `secret`。只允许宿主管理员和服务账户访问文件及所在目录。Windows 需预先配置 ACL，Linux 仅接受受保护目录中的单链接普通文件，凭据禁止组和其他用户访问。不要将凭据放进工作台目录、命令参数或应用日志。
+
+重启服务后，Controller 从当前实例的唯一受监督 Worker 选择执行连接。首次启动等待人员确认目录，在准备时绑定执行通道，随后核验评估器策略、权限、撤销与原期限。改动或撤下启动配置或对应凭据一经检测，本次启动持续拒绝该设备的人员准备及原资格使用。恢复文件后仍须重启并重新准备。此配置不会登记设备、创建身份、批准策略或启动 Worker。嵌入式宿主另可通过 `startController` 的 `obsCutRuntime(deviceId)` 提供受监督会话，两种来源互斥。
 
 开闸响应给出同一请求的就绪控制记录和原期限内的剩余毫秒数。超时或断连后先核对当前会话，必要时由宿主重建受监督连接并重新确认目录。不得复用历史开闸回执。配对自动化继续独立核验 RunGrant。
 
